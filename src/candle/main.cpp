@@ -16,6 +16,7 @@
 #include "parser/gcodeparser.h"
 #include "parser/gcodeviewparse.h"
 #include "logging/fileloghandler.h"
+#include "utils/portable.h"
 #include "versionconfig.h"
 
 #include "automation/automationserver.h"
@@ -48,6 +49,7 @@ int main(int argc, char *argv[])
     QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
 #endif
     QApplication a(argc, argv);
+    Portable::apply(a.applicationDirPath());
 
     a.setOrganizationName(APP_NAME);
     a.setApplicationName(APP_NAME);

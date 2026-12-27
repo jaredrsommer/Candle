@@ -1,0 +1,117 @@
+name: Shop / Windows (x64)
+
+# Builds the self-contained folder for the shop PC, artifact "CandleShop"
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [shop-view]
+    paths:
+      - 'src/**'
+      - 'CMakeLists.txt'
+      - '.github/workflows/shop-windows.yml'
+
+permissions:
+  contents: read
+
+# Never cancel a run in progress: it may be hours into building Qt
+concurrency:
+  group: shop-windows-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  BUILD_TYPE: Release
+  VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/vcpkg_cache
+  VCPKG_VERSION: '2025.07.25'
+
+jobs:
+  build:
+    # windows-latest ships VS 2026 without the ATL component; the vcpkg
+    # 'atl' port (qt5 dependency) fails to find atlbase.h there.
+    runs-on: windows-2022
+
+    steps:
+    - uses: actions/checkout@v4
+
+    # Only the built packages are cached. vcpkg's buildtrees and packages
+    # folders are many gigabytes and GitHub's limit is 10 GB per repository.
+    - name: Restore vcpkg packages
+      id: vcpkg-cache
+      uses: actions/cache/restore@v4
+      with:
+        path: vcpkg_cache
+        key: vcpkg-shop-${{ runner.os }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: |
+          vcpkg-shop-${{ runner.os }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json') }}-
+          vcpkg-shop-${{ runner.os }}-
+
+    - name: Count restored packages
+      id: restored
+      run: |
+        New-Item -ItemType Directory -Force -Path vcpkg_cache | Out-Null
+        $n = @(Get-ChildItem vcpkg_cache -Recurse -File -Filter *.zip).Count
+        "packages=$n" >> $env:GITHUB_OUTPUT
+
+    - name: Bootstrap vcpkg
+      run: |
+        git clone --branch $env:VCPKG_VERSION --depth 1 https://github.com/microsoft/vcpkg.git
+        ./vcpkg/bootstrap-vcpkg.bat
+
+    # vcpkg builds Qt during this step, which takes hours the first time. The
+    # step times out before the job's 6 hour limit so the cache is still saved,
+    # and a run started again carries on from there.
+    - name: Configure CMake
+      timeout-minutes: 320
+      run: cmake -B build -DCMAKE_INSTALL_PREFIX=${{ github.workspace }}/stage/CandleShop -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} -DCMAKE_TOOLCHAIN_FILE=${{ github.workspace }}/vcpkg/scripts/buildsystems/vcpkg.cmake -DCANDLE_TESTS=ON
+
+    - name: Count packages now
+      id: built
+      if: always()
+      run: |
+        $n = @(Get-ChildItem vcpkg_cache -Recurse -File -Filter *.zip -ErrorAction SilentlyContinue).Count
+        $new = if ($n -gt [int]'${{ steps.restored.outputs.packages }}') { 'true' } else { 'false' }
+        "new=$new" >> $env:GITHUB_OUTPUT
+
+    - name: Save vcpkg packages
+      if: always() && steps.built.outputs.new == 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: vcpkg_cache
+        key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
+
+    - name: Build
+      run: cmake --build build --config ${{ env.BUILD_TYPE }} --parallel 4
+
+    - name: Unit tests
+      run: |
+        $env:PATH = "$PWD\build\vcpkg_installed\x64-windows\bin;$env:PATH"
+        ctest --test-dir build -C ${{ env.BUILD_TYPE }} --output-on-failure --no-tests=error
+
+    - name: Install
+      run: cmake --install build --config ${{ env.BUILD_TYPE }}
+
+    - name: Make the folder portable
+      run: |
+        New-Item -ItemType File -Force -Path stage/CandleShop/portable.ini | Out-Null
+        Copy-Item -LiteralPath 'deploy/usb/READ ME FIRST.txt' -Destination stage/CandleShop
+
+    - name: Check the folder
+      run: |
+        $needed = @(
+          'candle.exe', 'portable.ini', 'READ ME FIRST.txt',
+          'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll',
+          'Qt5Core.dll', 'customwidgets.dll', 'qt.conf', 'plugins\platforms\qwindows.dll',
+          'script\qtscript_core.dll', 'designerplugins\customwidgetsplugin.dll'
+        )
+        $missing = $needed | Where-Object { -not (Test-Path "stage/CandleShop/$_") }
+        if ($missing) {
+          Get-ChildItem stage/CandleShop -Recurse -Name
+          throw "Missing from CandleShop: $($missing -join ', ')"
+        }
+
+    # The artifact is a zip of what is inside "stage", so it holds one folder: CandleShop
+    - name: Upload CandleShop
+      uses: actions/upload-artifact@v4
+      with:
+        name: CandleShop
+        path: stage

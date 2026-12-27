@@ -1,0 +1,11 @@
+# Unit tests: each one compiles only the sources it needs, not the whole program
+find_package(Qt5 COMPONENTS Core Test REQUIRED)
+
+function(candle_unit_test name)
+    add_executable(${name} unit/${name}.cpp ${ARGN})
+    target_include_directories(${name} PRIVATE ${CMAKE_SOURCE_DIR}/src/candle)
+    target_link_libraries(${name} PRIVATE Qt5::Core Qt5::Test)
+    add_test(NAME ${name} COMMAND ${name})
+endfunction()
+
+candle_unit_test(tst_portable ${CMAKE_SOURCE_DIR}/src/candle/utils/portable.cpp)

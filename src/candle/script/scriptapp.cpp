@@ -1,4 +1,5 @@
 #include "scriptapp.h"
+#include "utils/portable.h"
 #include "frmmain.h"
 #include <QApplication>
 #include <qstandardpaths.h>
@@ -125,5 +126,8 @@ QString ScriptApp::profileName()
 
 QString ScriptApp::dataLocation()
 {
+    if (Portable::active())
+        return qApp->applicationDirPath() + "/settings";
+
     return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
 }

@@ -1,4 +1,5 @@
 #include "frmhelp.h"
+#include "utils/portable.h"
 #include "ui_frmhelp.h"
 #include <QDebug>
 #include <QSplitter>
@@ -125,7 +126,9 @@ void frmHelp::showSearchWidget(bool visible)
 QString frmHelp::prepareHelpFiles()
 {
     auto baseDir = qApp->applicationDirPath() + "/help";
-    auto dataDir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/help";
+    auto dataDir = (Portable::active()
+        ? qApp->applicationDirPath() + "/settings"
+        : QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)) + "/help";
     auto baseCollectionFile = baseDir + "/candle.qhc";
     auto dataCollectionFile = dataDir + "/candle.qhc";
 
