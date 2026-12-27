@@ -100,8 +100,14 @@ jobs:
         $needed = @(
           'candle.exe', 'portable.ini', 'READ ME FIRST.txt',
           'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll',
-          'Qt5Core.dll', 'customwidgets.dll', 'qt.conf', 'plugins\platforms\qwindows.dll',
-          'script\qtscript_core.dll', 'designerplugins\customwidgetsplugin.dll'
+          'Qt5Core.dll', 'Qt5SerialPort.dll', 'Qt5Script.dll', 'Qt5Network.dll',
+          'Qt5WebSockets.dll', 'Qt5Help.dll',
+          'customwidgets.dll', 'qt.conf', 'plugins\platforms\qwindows.dll',
+          'plugins\sqldrivers\qsqlite.dll', 'designerplugins\customwidgetsplugin.dll',
+          # what the plugins in src/candleplugins import
+          'script\qtscript_core.dll', 'script\qtscript_gui.dll',
+          'script\qtscript_widgets.dll', 'script\qtscript_custom.dll',
+          'script\qtscript_uitools.dll', 'script\qtscript_network.dll'
         )
         $missing = $needed | Where-Object { -not (Test-Path "stage/CandleShop/$_") }
         if ($missing) {
