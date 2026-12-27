@@ -15,12 +15,24 @@ Then in Candle: Settings -> Connection -> Telnet, 127.0.0.1, port 2323,
 keep "Reset on connection" enabled so the banner sequence is exercised.
 Real-time characters (0x18 reset, 0x85 jog cancel, '~', '!') are handled
 without a feedback line, like the real protocol.
+
+--model swaps the canned replies for grblmodel.GrblModel: standard Grbl 1.1
+behaviour with motion over time, hold, jog, homing, offsets and alarms.
+  --speed N       run the machine N times faster than real time
+  --control PORT  JSON lines, one request per line: {"alarm":1},
+                  {"error_on":"X5"}, {"get":"state"} (also mpos, received,
+                  spindle, wco, overflows)
 """
 
 import argparse
+import json
 import socket
 import socketserver
 import sys
+import threading
+import time
+
+from grblmodel import BufferOverflow, GrblModel
 
 BANNER_ARM32 = ["Grbl 1.1f ['$' for help]", "Grbl for ARM32", "Version:ARM32 V2.7"]
 BANNER_PLAIN = ["Grbl 1.1f ['$' for help]"]
@@ -51,12 +63,96 @@ SETTINGS_DESC = [
 
 SETTINGS_PLAIN = [(n, v) for (n, v, _) in SETTINGS_DESC]
 
+TICK = 0.01  # seconds between model steps
+
+
+class Machine:
+    """Drives one GrblModel in real time; the machine outlives connections."""
+
+    def __init__(self, speed):
+        self.model = GrblModel(dict(SETTINGS_PLAIN))
+        self.speed = speed
+        self.lock = threading.Lock()
+        self.client = None  # wfile of the connected sender
+        self.overflows = 0
+        self.last = time.monotonic()
+
+    def send(self, lines):
+        """Write model output to the sender. Call with the lock held."""
+        for line in lines:
+            if not line.startswith("<"):  # status reports would flood the log
+                print(f"[sim] >> {line}", flush=True)
+        if lines and self.client:
+            try:
+                self.client.write("".join(line + "\r\n" for line in lines).encode())
+                self.client.flush()
+            except (OSError, ValueError):
+                self.client = None
+
+    def advance(self):
+        """Bring the model up to the present. Call with the lock held."""
+        now = time.monotonic()
+        self.send(self.model.step((now - self.last) * self.speed))
+        self.last = now
+
+    def run(self):
+        while True:
+            time.sleep(TICK)
+            with self.lock:
+                self.advance()
+
+    def receive(self, data):
+        with self.lock:
+            self.advance()
+            for b in data:
+                seen = len(self.model.received)
+                try:
+                    out = self.model.feed(bytes([b]))
+                except BufferOverflow as e:  # real Grbl drops the byte
+                    self.overflows += 1
+                    print(f"[sim] BUFFER OVERFLOW: {e}", flush=True)
+                    continue
+                for line in self.model.received[seen:]:
+                    print(f"[sim] << {line}", flush=True)
+                self.send(out)
+
+    def control(self, request):
+        with self.lock:
+            self.advance()
+            if "alarm" in request:
+                self.send(self.model.trigger_alarm(int(request["alarm"])))
+            elif "error_on" in request:
+                self.model.error_on = request["error_on"]
+            else:
+                name = request.get("get")
+                if name == "overflows":
+                    return {name: self.overflows}
+                if name == "wco":
+                    return {name: self.model.wco()}
+                if name in ("state", "mpos", "received", "spindle"):
+                    return {name: getattr(self.model, name)}
+                return {"error": "unknown request"}
+            return {"ok": True}
+
+
+class ControlHandler(socketserver.StreamRequestHandler):
+    def handle(self):
+        for line in self.rfile:
+            try:
+                reply = self.server.machine.control(json.loads(line))
+            except (ValueError, TypeError, AttributeError) as e:
+                reply = {"error": str(e)}
+            self.wfile.write((json.dumps(reply) + "\n").encode())
+
 
 class Handler(socketserver.StreamRequestHandler):
     # Single-firmware emulation: one client at a time, like a real COM port.
     def handle(self):
         self.request.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         print(f"[sim] client {self.client_address} connected", flush=True)
+        if self.server.machine:
+            self.handle_model(self.server.machine)
+            return
         buf = b""
         realtime = {0x18: "reset", 0x85: "jog-cancel", 0x21: "feed-hold", 0x7E: "resume"}
         try:
@@ -80,6 +176,23 @@ class Handler(socketserver.StreamRequestHandler):
         except ConnectionResetError:
             pass  # Candle killed/closed without a clean FIN
         finally:
+            print(f"[sim] client {self.client_address} disconnected", flush=True)
+
+    def handle_model(self, machine):
+        with machine.lock:
+            machine.client = self.wfile
+        try:
+            while True:
+                chunk = self.request.recv(4096)
+                if not chunk:
+                    break
+                machine.receive(chunk)
+        except ConnectionResetError:
+            pass
+        finally:
+            with machine.lock:
+                if machine.client is self.wfile:
+                    machine.client = None
             print(f"[sim] client {self.client_address} disconnected", flush=True)
 
     def send_lines(self, lines, final="ok"):
@@ -134,13 +247,30 @@ def main():
     ap.add_argument("--port", type=int, default=2323)
     ap.add_argument("--plain", action="store_true",
                     help="emulate standard Grbl 1.1 output instead of the ARM32 fork")
+    ap.add_argument("--model", action="store_true",
+                    help="simulate the machine: standard Grbl 1.1 with motion and alarms")
+    ap.add_argument("--speed", type=float, default=1.0,
+                    help="with --model: time multiplier")
+    ap.add_argument("--control", type=int, metavar="PORT",
+                    help="with --model: port for JSON test requests")
     args = ap.parse_args()
+    if args.control is not None and not args.model:
+        ap.error("--control needs --model")
 
     socketserver.TCPServer.allow_reuse_address = True
     with socketserver.ThreadingTCPServer((args.host, args.port), Handler) as srv:
         srv.plain = args.plain
-        print(f"[sim] {('plain grbl 1.1' if args.plain else 'ARM32 V2.7')} "
-              f"listening on {args.host}:{args.port}", flush=True)
+        srv.machine = Machine(args.speed) if args.model else None
+        if args.control is not None:
+            control = socketserver.ThreadingTCPServer((args.host, args.control), ControlHandler)
+            control.daemon_threads = True
+            control.machine = srv.machine
+            threading.Thread(target=control.serve_forever, daemon=True).start()
+        if args.model:
+            srv.daemon_threads = True
+            threading.Thread(target=srv.machine.run, daemon=True).start()
+        profile = "model" if args.model else "plain grbl 1.1" if args.plain else "ARM32 V2.7"
+        print(f"[sim] {profile} listening on {args.host}:{args.port}", flush=True)
         srv.serve_forever()
 
 
