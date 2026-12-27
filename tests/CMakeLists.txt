@@ -9,3 +9,6 @@ function(candle_unit_test name)
 endfunction()
 
 candle_unit_test(tst_portable ${CMAKE_SOURCE_DIR}/src/candle/utils/portable.cpp)
+candle_unit_test(tst_holdsequence
+    ${CMAKE_SOURCE_DIR}/src/candle/shopview/holdsequence.cpp
+    ${CMAKE_SOURCE_DIR}/src/candle/shopview/alarmtext.cpp)

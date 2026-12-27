@@ -22,7 +22,9 @@ behaviour with motion over time, hold, jog, homing, offsets and alarms.
   --set N=VALUE   change a setting (repeatable); $32 is 0 here unless set
   --accept-m6     take M6 like some firmware does; stock Grbl answers error:20
   --control PORT  JSON lines, one request per line: {"alarm":1},
-                  {"error_on":"X5"}, {"get":"state"} (also mpos, received,
+                  {"error_on":"X5"}, {"mute":true} (obey but answer nothing,
+                  until false), {"restart":true} (as after a power cut),
+                  {"disconnect":true}, {"get":"state"} (also mpos, received,
                   spindle, wco, overflows, discarded (text a reset threw
                   away), ov (override percentages) and
                   realtime (real-time bytes received, without "?")
@@ -86,6 +88,7 @@ class Machine:
         self.speed = speed
         self.lock = threading.Lock()
         self.client = None  # wfile of the connected sender
+        self.muted = False
         self.overflows = 0
         self.last = time.monotonic()
 
@@ -94,7 +97,7 @@ class Machine:
         for line in lines:
             if not line.startswith("<"):  # status reports would flood the log
                 print(f"[sim] >> {line}", flush=True)
-        if lines and self.client:
+        if lines and self.client and not self.muted:
             try:
                 self.client.write("".join(line + "\r\n" for line in lines).encode())
                 self.client.flush()
@@ -138,6 +141,13 @@ class Machine:
                 if not isinstance(request["error_on"], (str, type(None))):
                     return {"error": "error_on takes a string or null"}
                 self.model.error_on = request["error_on"]
+            elif "mute" in request:
+                self.muted = bool(request["mute"])
+            elif "restart" in request:
+                self.send(self.model.restart())
+            elif "disconnect" in request:
+                if self.client:
+                    self.client._sock.shutdown(socket.SHUT_RDWR)
             else:
                 name = request.get("get")
                 if name == "overflows":

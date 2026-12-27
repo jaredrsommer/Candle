@@ -710,6 +710,22 @@ class Server(unittest.TestCase):
         self.assertEqual([line(), line()], ["ALARM:1", "[MSG:Reset to continue]"])
         self.assertEqual(control({"get": "received"}), {"received": ["$H", "G0 X-5"]})
 
+    def test_mute_restart_and_disconnect(self):
+        write, line, control = self.start()
+        write(b"$H\n")
+        self.assertEqual(line(), "ok")
+        control({"mute": True})
+        write(b"G92 X1\n")                     # obeyed, not answered
+        self.assertEqual(control({"get": "received"})["received"], ["$H", "G92 X1"])
+        control({"mute": False})
+        self.assertNotEqual(control({"get": "mpos"})["mpos"], [0, 0, 0])
+        control({"restart": True})
+        self.assertEqual([line(), line()], [BANNER, UNLOCK])
+        self.assertEqual(control({"get": "mpos"})["mpos"], [0, 0, 0])
+        self.assertEqual(control({"get": "wco"})["wco"], [0, 0, 0])
+        control({"disconnect": True})
+        self.assertEqual(line(), "")
+
     def test_setting_and_m6_options(self):
         write, line, _ = self.start("--set", "32=1", "--set", "130=250", "--accept-m6")
         write(b"$$\n")

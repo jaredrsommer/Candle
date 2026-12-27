@@ -178,6 +178,18 @@ class GrblModel:
             self._out += [BANNER, MSG_UNLOCK]
         return self._out
 
+    def restart(self):
+        """Lose power and start again; the machine stays where it is."""
+        self._out = []
+        self._alarm = bool(self._setting(22))
+        self._reset()
+        self.mpos = [0.0, 0.0, 0.0]     # Grbl counts from where it woke up
+        self._pos = self.mpos[:]
+        self._out.append(BANNER)
+        if self._alarm:
+            self._out.append(MSG_UNLOCK)
+        return self._out
+
     @property
     def state(self):
         if self._busy == "home":
