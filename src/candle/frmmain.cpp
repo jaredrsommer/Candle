@@ -2258,7 +2258,7 @@ void frmMain::onConnectionDataReceived(QString data)
                 m_currentConnection->send("\x96");
                 break;
             case 100:
-                m_currentConnection->send("\0x95");
+                m_currentConnection->send("\x95");
                 break;
             }
 
