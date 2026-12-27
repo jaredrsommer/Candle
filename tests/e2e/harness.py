@@ -398,11 +398,19 @@ class Candle:
         self.tool("action_trigger", objectName=name)
 
     def press(self, name):
-        """Push the mouse button down on a button, and keep it down."""
+        """Push the mouse button down on a button, and keep it down.
+
+        Raises ToolError if it was not pressed, e.g. because it is down already.
+        A button still held when the harness shuts down dies with Candle.
+        """
         self.tool("ui_mouse", objectName=name, action="press")
 
     def release(self, name):
-        """Let go of a button held by press()."""
+        """Let go of a button held by press().
+
+        Raises ToolError if nothing was released: the button is not down, for
+        instance because Qt let go of it when it was disabled or hidden.
+        """
         self.tool("ui_mouse", objectName=name, action="release")
 
     def _widget(self, name):

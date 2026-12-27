@@ -67,6 +67,31 @@ class PressAndRelease(unittest.TestCase):
             candle.wait(lambda: "$X" in candle.received(), what="$X")
             candle.wait(lambda: candle.state()["device"] == "Idle", what="the unlock")
 
+    def test_a_second_press_is_an_error(self):
+        with Candle() as candle:
+            candle.press("cmdUnlock")
+            with self.assertRaisesRegex(ToolError, "already down"):
+                candle.press("cmdUnlock")
+            # leaves the button held: shutting down must not mind
+
+    def test_a_release_without_a_press_is_an_error(self):
+        with Candle() as candle:
+            with self.assertRaisesRegex(ToolError, "is not down"):
+                candle.release("cmdUnlock")
+            candle.press("cmdUnlock")
+            candle.release("cmdUnlock")
+            with self.assertRaisesRegex(ToolError, "is not down"):
+                candle.release("cmdUnlock")
+
+    def test_a_held_button_that_gets_disabled_cannot_be_released(self):
+        with Candle(job="small.nc") as candle:
+            candle.prepare()
+            candle.press("cmdFileOpen")
+            candle.click("cmdFileSend")  # a running job disables Open
+            candle.wait(lambda: not candle.enabled("cmdFileOpen"), what="Open to be disabled")
+            with self.assertRaisesRegex(ToolError, "disabled"):
+                candle.release("cmdFileOpen")
+
     def test_pressing_needs_the_motion_permission(self):
         with Candle(allow_motion=False) as candle:
             for act in (candle.press, candle.release):

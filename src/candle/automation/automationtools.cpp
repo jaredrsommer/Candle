@@ -26,6 +26,7 @@
 #include <QOpenGLWidget>
 #include <QPainter>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QScreen>
 #include <QScrollBar>
 #include <QSlider>
@@ -1238,29 +1239,73 @@ void AutomationTools::call(const QString &tool, const QJsonObject &args, ResultC
             return;
         }
 
-        // A release is always delivered: a held button must be possible to let go.
         bool press = action == "press";
-        if (press) {
-            if (!button->isVisible() || !button->isEnabled()) {
-                done(textContent(QString("'%1' is not visible or is disabled.").arg(name)), true);
-                return;
+
+        // Why the button cannot be pressed or released now; empty if it can.
+        QPointer<QAbstractButton> guard(button);
+        auto refusal = [guard, name, press]() -> QString {
+            if (!guard)
+                return QString("'%1' no longer exists.").arg(name);
+            QStringList state;
+            if (!guard->isEnabled()) state << "disabled";
+            if (!guard->isVisible()) state << "hidden";
+            if (press) {
+                if (guard->isDown())
+                    return QString("'%1' is already down.").arg(name);
+                if (!state.isEmpty())
+                    return QString("'%1' is %2.").arg(name, state.join(" and "));
+                QWidget *modal = QApplication::activeModalWidget();
+                if (modal && modal != guard->window())
+                    return QString("'%1' is blocked by a modal dialog.").arg(name);
+            } else if (!guard->isDown()) {
+                // Qt lets go by itself, emitting released, when a held button
+                // is disabled, hidden or loses the focus.
+                return QString("'%1' is not down%2: nothing was released.").arg(name,
+                    state.isEmpty() ? QString() : " (it is " + state.join(" and ") + ")");
             }
-            QWidget *modal = QApplication::activeModalWidget();
-            if (modal && modal != button->window()) {
-                done(textContent(QString("'%1' is blocked by a modal dialog.").arg(name)), true);
-                return;
-            }
+            return QString();
+        };
+
+        QString why = refusal();
+        if (!why.isEmpty()) {
+            done(textContent(why), true);
+            return;
         }
 
-        // Deferred like ui_click: the release may open a modal dialog.
-        QTimer::singleShot(0, button, [button, press]() {
-            QPoint pos = button->rect().center();
+        // Deferred like ui_click: the release may open a modal dialog. The answer
+        // comes from the button's own signal, so it reports what really happened
+        // and does not wait for a dialog opened by a later handler.
+        QTimer::singleShot(0, this, [this, guard, name, press, refusal, done]() {
+            QString why = refusal();
+            if (!why.isEmpty()) {
+                done(textContent(why), true);
+                return;
+            }
+
+            QSharedPointer<bool> answered(new bool(false));
+            QMetaObject::Connection connection = connect(guard.data(),
+                press ? &QAbstractButton::pressed : &QAbstractButton::released, this,
+                [answered, name, press, done]() {
+                    if (*answered)
+                        return;
+                    *answered = true;
+                    done(textContent(QString("%1 %2.").arg(press ? "Pressed" : "Released", name)),
+                        false);
+                });
+
+            QPoint pos = guard->rect().center();
             QMouseEvent event(press ? QEvent::MouseButtonPress : QEvent::MouseButtonRelease,
-                pos, button->mapToGlobal(pos), Qt::LeftButton,
+                pos, guard->mapToGlobal(pos), Qt::LeftButton,
                 press ? Qt::LeftButton : Qt::NoButton, Qt::NoModifier);
-            QApplication::sendEvent(button, &event);
+            QApplication::sendEvent(guard.data(), &event);
+
+            disconnect(connection);
+            if (!*answered) {
+                *answered = true;
+                done(textContent(QString("'%1' did not react to the %2.")
+                    .arg(name, press ? "press" : "release")), true);
+            }
         });
-        done(textContent(QString("%1 %2.").arg(press ? "Pressed" : "Released", name)), false);
         return;
     }
 
