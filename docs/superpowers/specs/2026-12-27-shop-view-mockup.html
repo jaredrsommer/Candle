@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Candle shop screen mockups</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@75..110,400..800&family=B612+Mono:wght@400;700&family=B612:wght@400;700&family=Barlow+Semi+Condensed:wght@500;600;700&display=swap">
+<style>
+*{box-sizing:border-box;margin:0}
+html,body{height:100%}
+body{background:#c9cccf;color:#1d2226;font:15px/1.4 Archivo,system-ui,sans-serif;display:flex;flex-direction:column;overflow:hidden}
+button{font:inherit;color:inherit;border:0;background:none;cursor:pointer}
+button:disabled{cursor:not-allowed}
+button:focus-visible{outline:3px solid #2f7de1;outline-offset:2px}
+
+/* ---- picker bar, not part of the app ---- */
+.bar{display:flex;flex-wrap:wrap;gap:10px 26px;align-items:center;padding:10px 18px;background:#eceeef}
+.set{display:flex;align-items:center;gap:4px}
+.set>span{margin-right:6px;color:#535c63}
+.set button{padding:7px 13px;border-radius:6px}
+.set button:hover{background:#dadee0}
+.set button.on{background:#1d2226;color:#fff}
+#pick{margin-left:auto;padding:8px 16px;border-radius:6px;background:#1f64c0;color:#fff;font-weight:600}
+#pick.done{background:#24713f}
+#note{padding:8px 18px;background:#dde0e2;color:#3a4248}
+#fit{flex:1;position:relative;overflow:hidden}
+#stage{position:absolute;left:50%;top:50%;width:1280px;height:800px;transform-origin:0 0}
+
+/* ---- shared by the three screens ---- */
+.app{position:absolute;inset:0;display:none;overflow:hidden;background:var(--bg);color:var(--ink);font-variant-numeric:tabular-nums}
+.app.on{display:grid}
+.app canvas{display:block;width:100%;height:100%}
+.view{position:relative;min-width:0;min-height:0;overflow:hidden;background:var(--well)}
+.app button{background:var(--btn);border-radius:var(--r);transition:background .12s}
+.app button:hover:not(:disabled){background:var(--btnh)}
+.app button:active:not(:disabled){background:var(--btna)}
+.app button:disabled{opacity:.34}
+.app .go{background:var(--go);color:var(--goink)}
+.app .go:hover:not(:disabled){background:var(--goh)}
+.app .stop{background:var(--stop);color:#fff}
+.app .stop:hover:not(:disabled){background:var(--stoph)}
+.app .plain{background:none}
+.app .sel{background:var(--sel);color:var(--selink)}
+.app .sel:hover:not(:disabled){background:var(--sel)}
+.x{color:var(--x)}.y{color:var(--y)}.z{color:var(--z)}
+.jog{display:grid;grid-template-columns:repeat(3,1fr) 14px 1fr;grid-template-rows:repeat(3,1fr);gap:8px}
+.jog button{font-weight:700}
+.track{overflow:hidden;background:var(--well)}
+.track i{display:block;height:100%;width:0;background:var(--done)}
+.steps{display:flex;gap:6px}.steps button{flex:1}
+.err{display:none}
+.app[data-mode=err] .err{display:flex}
+.console{display:none;position:absolute;z-index:9;right:20px;top:72px;width:520px;padding:16px 18px;background:var(--well);border:2px solid var(--line);font:14px/1.7 "B612 Mono",monospace;white-space:pre-wrap}
+.console.on{display:block}
+.adj{display:grid;align-items:center}
+
+/* ============ A: Readout ============ */
+#A{--bg:#20272d;--panel:#2a333a;--well:#151a1e;--ink:#e6ebee;--dim:#9aa8b2;--line:#3d4951;--btn:#3a464f;--btnh:#485761;--btna:#2f3940;
+--x:#ff8577;--y:#7fd48b;--z:#7db8ff;--go:#7fd48b;--goh:#98e0a2;--goink:#10240f;--stop:#c9382b;--stoph:#dd4a3c;--sel:#e6ebee;--selink:#1a2025;--path:#73828c;--done:#f0b64a;--r:4px;
+font-family:B612,sans-serif;font-size:16px;grid-template:56px minmax(0,1fr) auto/500px minmax(0,1fr);gap:0}
+#A header{grid-column:1/3;display:flex;align-items:center;gap:20px;padding:0 20px;background:var(--panel)}
+#A header b{font-size:19px;min-width:104px}
+#A header .plain{margin-left:auto;color:var(--dim);padding:8px 12px}
+#A header .plain+.plain{margin-left:0}
+#A .left{display:grid;grid-template-rows:auto minmax(0,1fr) auto;gap:18px;padding:18px 20px}
+#A .axis{display:grid;grid-template-columns:34px 1fr 104px;align-items:center;height:78px;border-bottom:1px solid var(--line)}
+#A .axis span:first-child{font-size:26px;font-weight:700}
+#A .axis output{font:700 52px/1 B612,sans-serif;text-align:right;padding-right:20px;letter-spacing:-.02em}
+#A .axis button{height:52px}
+#A .two{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:14px}#A .two button{height:48px}
+#A .jog button{font-size:21px}
+#A .steps button{height:46px}
+#A .right{display:grid;grid-template-rows:minmax(0,1fr) auto;padding:18px 20px 18px 0;gap:14px;min-height:0}
+#A .adjs{display:grid;grid-template-columns:1fr 1fr;gap:20px}
+#A .adj{grid-template-columns:1fr auto 52px 52px;gap:8px}
+#A .adj button{height:48px;font-size:24px}
+#A .adj output{font:700 24px B612,sans-serif;margin-right:8px}
+#A footer{grid-column:1/3;background:var(--panel);padding:16px 20px;display:grid;grid-template-columns:150px 1fr 190px;gap:12px 14px}
+#A .prog{grid-column:1/4;display:grid;grid-template-columns:96px 1fr auto;gap:18px;align-items:center}
+#A .prog strong{font:700 32px/1 B612,sans-serif}
+#A .track{height:18px}
+#A footer button{height:66px;font-size:20px;font-weight:700}
+#A .err{position:absolute;left:500px;right:20px;top:74px;z-index:5;padding:16px 20px;background:var(--stop);color:#fff;align-items:center;gap:12px}
+#A .err{flex-wrap:wrap}#A .err p{flex:1 0 100%}#A .err button{background:#fff;color:#5b120b;height:46px;padding:0 18px}#A .err button:hover:not(:disabled){background:#ffe4e0}
+
+/* ============ B: Workpiece ============ */
+#B{--bg:#2b1d16;--panel:#3a2921;--well:#2b1d16;--ink:#f3e6d6;--dim:#c0a68f;--line:#5a4337;--btn:#533c30;--btnh:#674c3e;--btna:#422f25;
+--x:#ff9d84;--y:#b5d38a;--z:#a3c7e8;--go:#f3e6d6;--goh:#fff6ea;--goink:#2b1d16;--stop:#b9311f;--stoph:#d04330;--sel:#f3e6d6;--selink:#2b1d16;--path:#a07f69;--done:#ffd08a;--r:22px;
+font-family:Archivo,sans-serif;font-size:16px;grid-template:104px minmax(0,1fr) 104px/minmax(0,1fr)}
+#B .dro{display:flex;align-items:center;padding:0 28px;gap:34px;background:var(--panel)}
+#B .dro div{display:flex;align-items:baseline;gap:12px}
+#B .dro span{font-size:22px;font-weight:700}
+#B .dro output{font-size:50px;font-weight:600;font-stretch:88%;min-width:150px}
+#B .dro .state{margin-left:auto;flex-direction:column;gap:2px;align-items:flex-end}
+#B .dro .state b{font-size:22px}#B .dro small{font-size:15px;color:var(--dim)}
+#B .card{position:absolute;bottom:22px;background:var(--panel);border-radius:26px;padding:18px}
+#B .jc{left:24px;width:372px;transition:transform .3s,opacity .3s}
+#B .jog{height:204px}#B .jog button{font-size:20px}
+#B .steps{margin-top:12px}#B .steps button{height:44px}
+#B .zc{left:420px;width:212px;display:grid;gap:8px;transition:transform .3s,opacity .3s}
+#B .zc button{height:46px;font-weight:600}
+#B .zc .pair{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+#B[data-mode=cut] .zc,#B[data-mode=cut] .jc,#B[data-mode=err] .zc,#B[data-mode=err] .jc{transform:translateY(360px);opacity:0;visibility:hidden}
+#B .ac{right:24px;width:290px;display:grid;gap:10px}
+#B .adj{grid-template-columns:1fr auto 48px 48px;gap:8px}
+#B .adj button{height:48px;font-size:24px}#B .adj output{font-weight:700;font-size:20px}
+#B .corner{position:absolute;right:24px;top:20px;display:flex;gap:8px}#B .corner button{padding:10px 18px}
+#B footer{position:relative;display:flex;align-items:center;gap:14px;padding:0 24px;background:var(--panel)}
+#B footer .track{position:absolute;left:0;right:0;top:-6px;height:6px;background:var(--line)}
+#B footer button{height:64px;padding:0 34px;border-radius:32px;font-size:20px;font-weight:700}
+#B footer .go{min-width:220px}#B footer .stop{min-width:150px}
+#B footer strong{font-size:44px;font-weight:600;font-stretch:88%;margin-left:12px}
+#B footer p{flex:1;line-height:1.35}#B footer small{font-size:15px;color:var(--dim)}
+#B .err{position:absolute;left:24px;bottom:22px;width:600px;z-index:5;padding:22px 24px;border-radius:26px;background:#f3e6d6;color:#2b1d16;flex-direction:column;gap:14px}
+#B .err b{font-size:21px}#B .err div{display:flex;gap:8px}
+#B .err button{background:#d9c4ae;height:46px;padding:0 20px;font-weight:600}#B .err button:hover:not(:disabled){background:#c9b199}
+
+/* ============ C: One step at a time ============ */
+#C{--bg:#e9edf0;--panel:#fff;--well:#d5dce1;--ink:#14202b;--dim:#4c5b68;--line:#b4bfc8;--btn:#cbd5dc;--btnh:#bac7d0;--btna:#a8b7c2;
+--x:#b3261e;--y:#1d6b35;--z:#1b55b0;--go:#1b55b0;--goh:#2767ca;--goink:#fff;--stop:#c02a1c;--stoph:#d43c2d;--sel:#14202b;--selink:#fff;--path:#7d8c98;--done:#1b55b0;--r:10px;
+font-family:"Barlow Semi Condensed",sans-serif;font-weight:500;font-size:19px;grid-template:76px minmax(0,1fr) 112px/minmax(0,1fr)}
+#C.dark{--bg:#17212b;--panel:#22303d;--well:#101820;--ink:#eef3f7;--dim:#a3b4c3;--line:#3b4d5d;--btn:#34475a;--btnh:#41586e;--btna:#2a3a4a;--x:#ff9085;--y:#86d79a;--z:#8dbcff;--go:#8dbcff;--goh:#a9ccff;--goink:#0d1a29;--sel:#eef3f7;--selink:#14202b;--path:#667a8c;--done:#8dbcff}
+#C nav{display:grid;grid-template-columns:repeat(3,1fr) auto auto;gap:8px;padding:12px 20px 0}
+#C nav button{font-size:22px;font-weight:600;border-radius:10px 10px 0 0;background:none;color:var(--dim)}
+#C nav button.here{background:var(--panel);color:var(--ink)}
+#C nav button.here:disabled{opacity:1}
+#C nav .sm{font-size:17px;padding:0 14px}
+#C main{background:var(--panel);padding:24px;display:none;gap:24px;min-height:0}
+#C main.on{display:grid}
+#C h2{font-size:28px;font-weight:600;margin-bottom:4px}#C main p{color:var(--dim)}
+#C .m1{grid-template-columns:420px minmax(0,1fr)}
+#C .files{display:grid;gap:8px;margin-top:18px}
+#C .files button{height:78px;text-align:left;padding:0 18px;line-height:1.2}
+#C .files small{display:block;font-size:17px;opacity:.75}
+#C .m2{grid-template-columns:470px minmax(0,1fr)}
+#C .jogw{display:grid;grid-template-rows:auto minmax(0,1fr) 60px;gap:14px}
+#C .jog button{font-size:28px}#C .steps button{font-size:21px}
+#C .zero{display:grid;grid-template-rows:auto repeat(3,1fr) 72px;gap:10px}
+#C .axis{display:grid;grid-template-columns:44px 1fr 190px;align-items:center;gap:14px;border-top:2px solid var(--line);padding-top:10px}
+#C .axis span{font-size:36px;font-weight:700}#C .axis output{font-size:76px;line-height:1;font-weight:600;text-align:right}
+#C .axis button{height:76px;font-size:23px;font-weight:600}
+#C .two{display:grid;grid-template-columns:1fr 1fr;gap:10px}#C .two button{font-size:21px;font-weight:600}
+#C .m3{grid-template:minmax(0,1fr) auto/540px minmax(0,1fr)}
+#C .big strong{display:block;font-size:210px;line-height:.86;font-weight:600;letter-spacing:-.03em;margin:14px 0 22px -6px}
+#C .big .track{height:26px;border-radius:13px}#C .big .left{font-size:38px;font-weight:600;color:var(--ink);margin-top:18px}
+#C .adjs{grid-column:1/3;display:grid;grid-template-columns:1fr 1fr 1fr;gap:24px;align-items:center}
+#C .adj{grid-template-columns:auto 1fr 72px 72px;gap:12px}#C .adj button{height:68px;font-size:32px}#C .adj output{font-size:30px;font-weight:600}
+#C .mini{display:flex;gap:18px;font-size:22px;justify-content:flex-end}
+#C footer{display:grid;grid-template-columns:minmax(0,1fr) 270px 220px;gap:14px;padding:16px 20px;align-items:center}
+#C footer button{height:80px;font-size:28px;font-weight:700}#C footer b{font-size:24px;display:block}
+#C .err{position:absolute;inset:76px 0 112px;z-index:5;padding:60px 70px;background:var(--stop);color:#fff;flex-direction:column;justify-content:center;gap:22px;font-size:26px}
+#C .err b{font-size:52px;line-height:1.05}#C .err div{display:flex;gap:12px}#C .err p{max-width:900px}
+#C .err button{height:76px;padding:0 30px;background:#fff;color:#5b120b;font-weight:700}#C .err button:hover:not(:disabled){background:#ffe4e0}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+.fit{font-weight:600}.app .fit.bad{color:#fff;background:var(--stop);padding:4px 12px;border-radius:var(--r)}
+.app .go.risk{background:none;color:var(--ink);border:3px solid var(--stop)}.app .go.risk:hover:not(:disabled){background:var(--btn)}
+#C footer .fit{display:inline-block;margin-left:14px}
+</style>
+</head>
+<body>
+<div class="bar">
+  <div class="set" id="looks"><span>Screen</span><button data-look="A" class="on">A: Readout</button><button data-look="B">B: Workpiece</button><button data-look="C">C: One step at a time</button></div>
+  <div class="set" id="modes"><span>Show it</span><button data-set="idle" class="on">Setting up</button><button data-set="cut">Cutting</button><button data-set="out">Past the limits</button><button data-set="err">With an error</button></div>
+  <button id="pick" data-choice="A">Pick screen A</button>
+</div>
+<div id="note"></div>
+<div id="fit"><div id="stage">
+
+<section class="app on" id="A">
+  <header><b data-b="state"></b><span data-b="file"></span><span class="fit" data-b="fit"></span><button class="plain" data-act="console">Console</button><button class="plain">Classic view</button></header>
+  <div class="left">
+    <div>
+      <div class="axis"><span class="x">X</span><output data-b="X"></output><button data-act="zX" data-idle>Zero X</button></div>
+      <div class="axis"><span class="y">Y</span><output data-b="Y"></output><button data-act="zY" data-idle>Zero Y</button></div>
+      <div class="axis"><span class="z">Z</span><output data-b="Z"></output><button data-act="zZ" data-idle>Zero Z</button></div>
+      <div class="two"><button data-act="zXY" data-idle>Zero X and Y</button><button data-act="goto" data-idle>Go to X0 Y0</button></div>
+    </div>
+    <div class="jog" data-jog></div>
+    <div class="steps" data-steps></div>
+  </div>
+  <div class="right">
+    <div class="view"><canvas></canvas></div>
+    <div class="adjs">
+      <div class="adj"><span>Feed</span><output data-b="feed"></output><button data-act="feed-" aria-label="Feed down">−</button><button data-act="feed+" aria-label="Feed up">+</button></div>
+      <div class="adj"><span>Spindle</span><output data-b="spin"></output><button data-act="spin-" aria-label="Spindle down">−</button><button data-act="spin+" aria-label="Spindle up">+</button></div>
+    </div>
+  </div>
+  <footer>
+    <div class="prog"><strong data-b="pct"></strong><div class="track"><i data-b="fill"></i></div><span data-b="time"></span></div>
+    <button data-idle>Open file</button><button class="go" data-act="main" data-b="main"></button><button class="stop" data-act="stop">Stop</button>
+  </footer>
+  <div class="err"><p><b>The controller rejected line 231,480.</b><br>error:2, a number isn't in a valid format. The machine is holding.</p><button data-act="console">Show console</button><button data-act="skip">Skip line and resume</button></div>
+  <div class="console"></div>
+</section>
+
+<section class="app" id="B">
+  <div class="dro">
+    <div><span class="x">X</span><output data-b="X"></output></div><div><span class="y">Y</span><output data-b="Y"></output></div><div><span class="z">Z</span><output data-b="Z"></output></div>
+    <div class="state"><b data-b="state"></b><small data-b="file"></small></div>
+  </div>
+  <div class="view"><canvas></canvas>
+    <div class="corner"><button data-act="console">Console</button><button>Classic view</button></div>
+    <div class="card jc"><div class="jog" data-jog></div><div class="steps" data-steps></div></div>
+    <div class="card zc"><div class="pair"><button class="x" data-act="zX" data-idle>X0</button><button class="y" data-act="zY" data-idle>Y0</button><button class="z" data-act="zZ" data-idle>Z0</button></div><button data-act="zXY" data-idle>Zero X and Y</button><button data-act="goto" data-idle>Go to X0 Y0</button></div>
+    <div class="card ac">
+      <div class="adj"><span>Feed</span><output data-b="feed"></output><button data-act="feed-" aria-label="Feed down">−</button><button data-act="feed+" aria-label="Feed up">+</button></div>
+      <div class="adj"><span>Spindle</span><output data-b="spin"></output><button data-act="spin-" aria-label="Spindle down">−</button><button data-act="spin+" aria-label="Spindle up">+</button></div>
+    </div>
+    <div class="err"><b>The controller rejected line 231,480</b><p>error:2, a number isn't in a valid format. The machine is holding.</p><div><button data-act="skip">Skip line and resume</button><button data-act="console">Show console</button></div></div>
+  </div>
+  <footer><div class="track"><i data-b="fill"></i></div><button data-idle>Open</button><button class="go" data-act="main" data-b="main"></button><strong data-b="pct"></strong><p><span data-b="left"></span><br><small class="fit" data-b="fit"></small></p><button class="stop" data-act="stop">Stop</button></footer>
+  <div class="console"></div>
+</section>
+
+<section class="app" id="C">
+  <nav><button data-tab="1">1. File</button><button data-tab="2">2. Zero</button><button data-tab="3">3. Cut</button><button class="sm" data-act="dark" data-b="dark"></button><button class="sm">Classic view</button></nav>
+  <div style="display:grid;min-height:0">
+  <main class="m1"><div><h2>Choose a file</h2><p>From the ornaments folder</p><div class="files"><button>1_rough.nc<small>1/8" flat, 11 h 24 min</small></button><button class="sel">2_finish.nc<small>R0.5 ball nose, 3 h 28 min</small></button><button>3_holes_cutout.nc<small>1/8" flat, 41 min</small></button></div></div><div class="view"><canvas></canvas></div></main>
+  <main class="m2">
+    <div class="jogw"><div><h2>Move the tool</h2><p>Hold a button to keep moving</p></div><div class="jog" data-jog></div><div class="steps" data-steps></div></div>
+    <div class="zero"><div><h2>Set zero where the tool is now</h2><p>Z is read at the pad, X142 Y0</p></div>
+      <div class="axis"><span class="x">X</span><output data-b="X"></output><button data-act="zX" data-idle>Zero X</button></div>
+      <div class="axis"><span class="y">Y</span><output data-b="Y"></output><button data-act="zY" data-idle>Zero Y</button></div>
+      <div class="axis"><span class="z">Z</span><output data-b="Z"></output><button data-act="zZ" data-idle>Zero Z</button></div>
+      <div class="two"><button data-act="zXY" data-idle>Zero X and Y</button><button data-act="goto" data-idle>Go to X0 Y0</button></div></div>
+  </main>
+  <main class="m3"><div class="big"><h2 data-b="state"></h2><strong data-b="pct"></strong><div class="track"><i data-b="fill"></i></div><p class="left" data-b="left"></p><p data-b="line"></p></div><div class="view"><canvas></canvas></div>
+    <div class="adjs"><div class="adj"><span>Feed</span><output data-b="feed"></output><button data-act="feed-" aria-label="Feed down">−</button><button data-act="feed+" aria-label="Feed up">+</button></div><div class="adj"><span>Spindle</span><output data-b="spin"></output><button data-act="spin-" aria-label="Spindle down">−</button><button data-act="spin+" aria-label="Spindle up">+</button></div><div class="mini"><span class="x">X <output data-b="X"></output></span><span class="y">Y <output data-b="Y"></output></span><span class="z">Z <output data-b="Z"></output></span></div></div></main>
+  </div>
+  <footer><div><b data-b="file"></b><span data-b="hint"></span><span class="fit" data-b="fit"></span></div><button class="go" data-act="next" data-b="next"></button><button class="stop" data-act="stop">Stop</button></footer>
+  <div class="err"><b>The controller rejected line 231,480</b><p>error:2, a number isn't in a valid format. The machine is holding.</p><div><button data-act="skip">Skip line and resume</button><button data-act="console">Show console</button></div></div>
+  <div class="console"></div>
+</section>
+</div></div>
+
+<script>
+const $=(q,r=document)=>r.querySelector(q),$$=(q,r=document)=>[...r.querySelectorAll(q)];
+const notes={
+ A:'Everything stays in one place, like the digital readout on a mill. While cutting, jog and zero lock but do not move. Axis colors match the arrows in the toolpath view. The outline is how far the machine can travel.',
+ B:'The workpiece fills the screen. Jog and zero controls slide away while cutting, so you mostly see how far the cut has got. The outline is how far the machine can travel.',
+ C:'Three steps, showing only the controls for the current one, with the biggest buttons. Progress is readable from across the shop. Try the light and dark switch. The outline is how far the machine can travel.'};
+const s={look:'A',mode:'idle',tab:2,p:{X:142,Y:0,Z:25},step:1,prog:0,feed:100,spin:100,o:{X:0,Y:0}};
+const BX=142,BY=90,JX=119.5,JY=37.5;
+const TOTAL=445210,SECS=12480;
+
+$$('[data-jog]').forEach(j=>{
+ const b=[['Y+',2,1],['X−',1,2],['X+',3,2],['Y−',2,3],['Z+',5,1],['Z−',5,3]];
+ j.innerHTML=b.map(([t,c,r])=>`<button data-idle data-move="${t}" class="${t[0].toLowerCase()}" style="grid-column:${c};grid-row:${r}">${t}</button>`).join('');
+});
+$$('[data-steps]').forEach(e=>e.innerHTML=[.01,.1,1,10].map(v=>`<button data-idle data-step="${v}">${v}</button>`).join('')+'<button data-idle data-step="0">Hold</button>');
+
+/* relief toolpath: three medallions cut in rows */
+const R=37.5,ROWS=58,COLS=74;
+const hgt=[
+ (x,y,r)=>{const a=Math.atan2(y,x);return r<33&&Math.pow(Math.abs(Math.cos(3*a)),18-r*.3)>.35?5:0},
+ (x,y)=>{if(y>-24&&y<27){const t=(27-y)%17,w=(27-y)*.33+t*.35;if(Math.abs(x)<w)return 5.5-Math.abs(x)*.12}return y<=-24&&y>-30&&Math.abs(x)<4?3:0},
+ (x,y)=>{for(const[cy,q]of[[-14,14],[5,10.5],[19,7.5]]){const d=q*q-x*x-(y-cy)**2;if(d>0)return Math.sqrt(d)*.55}return 0}];
+const rows=[];
+for(let m=0;m<3;m++)for(let i=0;i<ROWS;i++){
+ const y=-R+(i+.5)*2*R/ROWS,w=Math.sqrt(R*R-y*y),pts=[];
+ for(let k=0;k<=COLS;k++){const x=-w+2*w*k/COLS,r=Math.hypot(x,y);pts.push([x+(m-1)*82,y,r>34.2?4.5:hgt[m](x,y,r)])}
+ if(i%2)pts.reverse();rows.push(pts);
+}
+function draw(){
+ const app=$('#'+s.look),cs=getComputedStyle(app),col=n=>cs.getPropertyValue(n).trim();
+ $$('canvas',app).forEach(c=>{
+  const w=c.clientWidth,h=c.clientHeight;if(!w||!h)return;
+  if(c.width!==w*2){c.width=w*2;c.height=h*2}
+  const g=c.getContext('2d');g.setTransform(2,0,0,2,0,0);g.clearRect(0,0,w,h);
+  const B=s.look==='B',k=Math.min(w/(B?400:350),h/(B?250:178)),cx=w/2-s.o.X*k*.6,cy=h/2-(B?78:0);
+  const P=([x,y,z])=>[cx+(x+y*.18)*k,cy-(y*.8+z*.9)*k];
+  const at=s.prog*rows.length,n=Math.floor(at);
+  g.lineWidth=B?1.5:1.1;g.lineJoin='round';
+  const line=(pts,c)=>{g.strokeStyle=c;g.beginPath();pts.forEach((p,i)=>{const q=P(p);i?g.lineTo(...q):g.moveTo(...q)});g.stroke()};
+  const x0=s.o.X-BX,x1=s.o.X+BX,y0=s.o.Y-BY,y1=s.o.Y+BY;
+  const poly=(a,c,lw)=>{g.strokeStyle=c;g.lineWidth=lw;g.beginPath();a.forEach((p,i)=>{const q=P(p);i?g.lineTo(...q):g.moveTo(...q)});g.stroke()};
+  g.globalAlpha=.55;
+  for(let x=x0+20;x<x1;x+=20)poly([[x,y0,0],[x,y1,0]],col('--line'),1);
+  for(let y=y0+20;y<y1;y+=20)poly([[x0,y,0],[x1,y,0]],col('--line'),1);
+  g.globalAlpha=1;
+  poly([[x0,y0,0],[x1,y0,0],[x1,y1,0],[x0,y1,0],[x0,y0,0]],col('--dim'),2.5);
+  g.fillStyle=col('--dim');g.font='600 14px '+getComputedStyle(app).fontFamily;
+  const lb=P([x0,y1,0]);g.fillText('Machine travel 284 × 180 mm',lb[0]+2,lb[1]-9);
+  g.lineWidth=B?1.5:1.1;
+  rows.forEach((r,i)=>{if(i<n)line(r,col('--done'));else if(i>n)line(r,col('--path'));else{const j=Math.floor((at-n)*COLS)+1;line(r.slice(0,j+1),col('--done'));line(r.slice(j),col('--path'))}
+   const bad=r.filter(p=>p[0]<x0||p[0]>x1||p[1]<y0||p[1]>y1);if(bad.length>1){g.lineWidth=2.2;line(bad,'#ff4b38');g.lineWidth=B?1.5:1.1}});
+  const O=P([0,0,0]);[['--x',[26,0,0]],['--y',[0,26,0]],['--z',[0,0,26]]].forEach(([c,p])=>{const q=P(p);g.strokeStyle=col(c);g.lineWidth=3;g.beginPath();g.moveTo(...O);g.lineTo(...q);g.stroke()});
+  let t=[s.p.X,s.p.Y,Math.max(0,s.p.Z*.4)];
+  if(s.mode!=='idle'&&rows[n])t=rows[n][Math.floor((at-n)*COLS)];
+  const q=P(t);g.fillStyle=col('--ink');g.beginPath();g.moveTo(...q);g.lineTo(q[0]-6,q[1]-20);g.lineTo(q[0]-6,q[1]-48);g.lineTo(q[0]+6,q[1]-48);g.lineTo(q[0]+6,q[1]-20);g.fill();
+ });
+}
+const hm=t=>{t=Math.round(t/60);return t<60?t+' min':Math.floor(t/60)+' h '+String(t%60).padStart(2,'0')+' min'};
+function fits(){
+ const m=[['X+',s.o.X+BX-JX],['X−',-JX-(s.o.X-BX)],['Y+',s.o.Y+BY-JY],['Y−',-JY-(s.o.Y-BY)]].sort((a,b)=>a[1]-b[1])[0];
+ return m[1]<0?[false,'Goes '+(-m[1]).toFixed(1)+' mm past '+m[0]]:[true,'Fits, '+m[1].toFixed(1)+' mm spare at '+m[0]];
+}
+function render(){
+ const ft=fits();
+ const idle=s.mode==='idle',cut=s.mode==='cut',err=s.mode==='err',paused=s.mode==='pause';
+ if(!idle&&s.prog<1){const at=s.prog*rows.length,p=rows[Math.floor(at)][Math.floor((at%1)*COLS)];s.p={X:p[0],Y:p[1],Z:p[2]-12.7}}
+ const left=SECS*(1-s.prog)*100/s.feed,v={
+  state:idle?'Ready':cut?'Cutting':err?'Holding':'Paused',file:'2_finish.nc',
+  X:s.p.X.toFixed(3),Y:s.p.Y.toFixed(3),Z:s.p.Z.toFixed(3),feed:s.feed+'%',spin:s.spin+'%',
+  pct:Math.floor(s.prog*100)+'%',time:idle?'About '+hm(left):hm(SECS*s.prog)+' done, '+hm(left)+' left',
+  left:idle?'About '+hm(left):hm(left)+' left',fit:ft[1],line:'Line '+Math.round(s.prog*TOTAL).toLocaleString('en-US')+' of '+TOTAL.toLocaleString('en-US'),
+  main:cut?'Pause':idle?(ft[0]?'Start':'Start anyway'):'Resume',next:cut?'Pause':!idle?'Resume':s.tab===1?'Next: zero':s.tab===2?'Next: cut':ft[0]?'Start cutting':'Start anyway',
+  hint:idle?['','R0.5 ball nose, about 3 h 28 min','Check the zero before you go on','Spindle on, clamps clear?'][s.tab]:'R0.5 ball nose',
+  dark:$('#C').classList.contains('dark')?'Light':'Dark'};
+ $$('[data-b]').forEach(e=>{const k=e.dataset.b;if(k==='fill')e.style.width=s.prog*100+'%';else{const t=k==='fit'?v[k]:v[k].replace('-','−');if(e.textContent!==t)e.textContent=k==='file'||k==='line'||k==='fit'?v[k]:t}});
+ $$('.app').forEach(a=>{a.dataset.mode=s.mode;a.classList.toggle('on',a.id===s.look)});
+ $$('[data-idle]').forEach(b=>b.disabled=!idle);
+ $$('[data-act=main],[data-act=next]').forEach(b=>b.disabled=err);
+ $$('.fit').forEach(e=>e.classList.toggle('bad',!ft[0]));
+ $$('.go').forEach(b=>b.classList.toggle('risk',idle&&!ft[0]&&(b.dataset.act==='main'||s.tab===3)));
+ $$('[data-step]').forEach(b=>b.classList.toggle('sel',+b.dataset.step===s.step));
+ const tab=idle?s.tab:3;$$('#C main').forEach((m,i)=>m.classList.toggle('on',i+1===tab));
+ $$('[data-tab]').forEach(b=>{b.classList.toggle('here',+b.dataset.tab===tab);b.disabled=!idle});
+ $$('[data-look]').forEach(b=>b.classList.toggle('on',b.dataset.look===s.look));
+ $$('[data-set]').forEach(b=>b.classList.toggle('on',b.dataset.set===(paused?'cut':idle&&!ft[0]?'out':s.mode)));
+ $('#note').textContent=notes[s.look];
+ draw();
+}
+function mode(m){
+ s.o={X:0,Y:0};const out=m==='out';if(out)m='idle';
+ if(m==='idle'){s.prog=0;s.p={X:142,Y:0,Z:25}}else if(s.prog===0)s.prog=.52;
+ if(out){s.o.X=-35;s.p.X=107}
+ s.mode=m;render();
+}
+$$('.console').forEach(c=>c.textContent='G1 X-11.204 Y6.310 Z-3.118 < ok\nG1 X-11.198 Y6.310 Z-3.10.2 < error:2\n! feed hold\n<Hold:0|MPos:-11.204,6.310,-3.118>');
+document.addEventListener('click',e=>{
+ const b=e.target.closest('button');if(!b)return;const d=b.dataset;
+ if(d.look){s.look=d.look;const p=$('#pick');p.dataset.choice=d.look;p.textContent='Pick screen '+d.look;p.classList.remove('done')}
+ else if(b.id==='pick'){b.textContent='Picked '+s.look+'. Tell Claude in the terminal';b.classList.add('done')}
+ else if(d.set)return mode(d.set);
+ else if(d.step)s.step=+d.step;
+ else if(d.tab)s.tab=+d.tab;
+ else if(d.move){s.p[d.move[0]]+=(d.move[1]==='+'?1:-1)*(s.step||.5)}
+ else switch(d.act){
+  case'zX':zero('X');break;case'zY':zero('Y');break;case'zZ':s.p.Z=0;break;
+  case'zXY':zero('X');zero('Y');break;case'goto':s.p.X=s.p.Y=0;break;
+  case'feed+':s.feed=Math.min(200,s.feed+10);break;case'feed-':s.feed=Math.max(10,s.feed-10);break;
+  case'spin+':s.spin=Math.min(200,s.spin+10);break;case'spin-':s.spin=Math.max(10,s.spin-10);break;
+  case'next':if(s.mode==='idle'&&s.tab<3){s.tab++;break}
+  case'main':if(s.mode==='idle')s.prog=.0001;s.mode=s.mode==='cut'?'pause':'cut';break;
+  case'skip':s.mode='cut';$$('.console').forEach(c=>c.classList.remove('on'));break;
+  case'stop':return mode('idle');
+  case'console':$('.console',b.closest('.app')).classList.toggle('on');break;
+  case'dark':$('#C').classList.toggle('dark');break;
+ }
+ render();
+});
+function zero(a){s.o[a]-=s.p[a];s.p[a]=0}
+let hold;document.addEventListener('pointerdown',e=>{const b=e.target.closest('[data-move]');if(!b||b.disabled||s.step)return;hold=setInterval(()=>{s.p[b.dataset.move[0]]+=(b.dataset.move[1]==='+'?1:-1)*.8;render()},50)});
+['pointerup','pointercancel'].forEach(t=>document.addEventListener(t,()=>clearInterval(hold)));
+setInterval(()=>{if(s.mode==='cut'){s.prog=Math.min(.9999,s.prog+.00012*s.feed/100);render()}},100);
+function fit(){const f=$('#fit'),k=Math.min((f.clientWidth-24)/1280,(f.clientHeight-24)/800);$('#stage').style.transform=`scale(${k}) translate(-50%,-50%)`}
+addEventListener('resize',fit);
+const q=new URLSearchParams(location.hash.slice(1));if(q.get('l'))s.look=q.get('l');if(q.get('d'))$('#C').classList.add('dark');
+if(q.get('t'))s.tab=+q.get('t');
+render();fit();if(q.get('m'))mode(q.get('m'));document.fonts&&document.fonts.ready.then(()=>{fit();draw()});
+</script>
+</body>
+</html>
