@@ -23,7 +23,11 @@ behaviour with motion over time, hold, jog, homing, offsets and alarms.
   --accept-m6     take M6 like some firmware does; stock Grbl answers error:20
   --control PORT  JSON lines, one request per line: {"alarm":1},
                   {"error_on":"X5"}, {"get":"state"} (also mpos, received,
-                  spindle, wco, overflows)
+                  spindle, wco, overflows, ov (override percentages) and
+                  realtime (real-time bytes received, without "?")
+  --home-sign X,Y,Z  direction of the homing switch per axis, 1 or -1
+                  (default -1,-1,-1); travel runs from 0 towards it
+  A port of 0 picks a free one; the "listening on" lines give the real port.
 """
 
 import argparse
@@ -72,11 +76,12 @@ TICK = 0.01  # seconds between model steps
 class Machine:
     """Drives one GrblModel in real time; the machine outlives connections."""
 
-    def __init__(self, speed, overrides=None, accept_m6=False):
+    def __init__(self, speed, overrides=None, accept_m6=False, home_sign=(-1, -1, -1)):
         import grblmodel  # only --model needs it
         self.overflow_error = grblmodel.BufferOverflow
         self.model = grblmodel.GrblModel({**MODEL_SETTINGS, **(overrides or {})},
-                                         accept_m6=accept_m6)
+                                         home_sign=home_sign, accept_m6=accept_m6)
+        self.realtime = []  # real-time bytes seen, except the frequent "?"
         self.speed = speed
         self.lock = threading.Lock()
         self.client = None  # wfile of the connected sender
@@ -110,6 +115,7 @@ class Machine:
     def receive(self, data):
         with self.lock:
             self.advance()
+            self.realtime += [b for b in data if b >= 0x80 or b in b"!~\x18"]
             while data:
                 seen = len(self.model.received)
                 try:
@@ -135,6 +141,10 @@ class Machine:
                 name = request.get("get")
                 if name == "overflows":
                     return {name: self.overflows}
+                if name == "ov":
+                    return {name: dict(self.model._ov)}
+                if name == "realtime":
+                    return {name: list(self.realtime)}
                 if name == "wco":
                     return {name: self.model.wco()}
                 if name in ("state", "mpos", "received", "spindle"):
@@ -261,6 +271,14 @@ def setting(text):
     return number, value
 
 
+def signs(text):
+    """Parse --home-sign X,Y,Z."""
+    parts = text.split(",")
+    if len(parts) != 3 or any(p not in ("1", "-1") for p in parts):
+        raise argparse.ArgumentTypeError(f"expected X,Y,Z as 1 or -1, got {text!r}")
+    return tuple(int(p) for p in parts)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--host", default="127.0.0.1")
@@ -277,25 +295,31 @@ def main():
                     help="with --model: change a setting (repeatable)")
     ap.add_argument("--accept-m6", action="store_true",
                     help="with --model: take M6 instead of answering error:20")
+    ap.add_argument("--home-sign", type=signs, metavar="X,Y,Z",
+                    help="with --model: homing direction per axis, 1 or -1")
     args = ap.parse_args()
-    if not args.model and (args.control is not None or args.set or args.accept_m6):
-        ap.error("--control, --set and --accept-m6 need --model")
+    if not args.model and (args.control is not None or args.set or args.accept_m6
+                           or args.home_sign):
+        ap.error("--control, --set, --accept-m6 and --home-sign need --model")
 
     socketserver.TCPServer.allow_reuse_address = True
     with socketserver.ThreadingTCPServer((args.host, args.port), Handler) as srv:
         srv.plain = args.plain
-        srv.machine = (Machine(args.speed, dict(args.set), args.accept_m6)
+        srv.machine = (Machine(args.speed, dict(args.set), args.accept_m6,
+                               args.home_sign or (-1, -1, -1))
                        if args.model else None)
         if args.control is not None:
             control = socketserver.ThreadingTCPServer((args.host, args.control), ControlHandler)
             control.daemon_threads = True
             control.machine = srv.machine
             threading.Thread(target=control.serve_forever, daemon=True).start()
+            print(f"[sim] control listening on {args.host}:{control.server_address[1]}",
+                  flush=True)
         if args.model:
             srv.daemon_threads = True
             threading.Thread(target=srv.machine.run, daemon=True).start()
         profile = "model" if args.model else "plain grbl 1.1" if args.plain else "ARM32 V2.7"
-        print(f"[sim] {profile} listening on {args.host}:{args.port}", flush=True)
+        print(f"[sim] {profile} listening on {args.host}:{srv.server_address[1]}", flush=True)
         srv.serve_forever()
 
 

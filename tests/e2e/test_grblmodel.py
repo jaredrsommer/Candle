@@ -705,9 +705,38 @@ class Server(unittest.TestCase):
         write(b"$X\nM6\n")
         self.assertEqual([line(), line(), line()], ["[MSG:Caution: Unlocked]", "ok", "ok"])
 
+    def test_port_zero_is_announced_with_the_real_port(self):
+        sim = subprocess.Popen(
+            [sys.executable, os.path.join(TOOLS, "firmwaresim.py"), "--model",
+             "--port", "0", "--control", "0"], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(sim.wait)
+        self.addCleanup(sim.stdout.close)
+        self.addCleanup(sim.kill)
+        for name in ("control", "model"):
+            words = sim.stdout.readline().split()
+            self.assertEqual(words[1], name)
+            port = int(words[-1].rsplit(":", 1)[1])
+            socket.create_connection(("127.0.0.1", port), timeout=5).close()
+
+    def test_home_sign_option(self):
+        write, line, control = self.start("--home-sign", "1,1,-1")
+        write(b"$H\n")
+        self.assertEqual(line(), "ok")
+        self.assertEqual(control({"get": "mpos"}), {"mpos": [4.0, 4.0, -4.0]})
+
+    def test_realtime_bytes_and_overrides_can_be_read(self):
+        write, line, control = self.start()
+        write(b"\x96?\n")
+        line()      # the status report
+        line()      # ok for the empty line
+        self.assertEqual(control({"get": "ov"}), {"ov": {"f": 100, "r": 50, "s": 100}})
+        self.assertEqual(control({"get": "realtime"}), {"realtime": [0x96]})
+
     def test_bad_options_are_refused(self):
         for options in (["--model", "--set", "999=1"], ["--model", "--set", "32"],
-                        ["--model", "--set", "32=on"], ["--set", "32=1"], ["--accept-m6"]):
+                        ["--model", "--set", "32=on"], ["--set", "32=1"], ["--accept-m6"],
+                        ["--model", "--home-sign", "1,1"], ["--model", "--home-sign", "1,0,1"],
+                        ["--home-sign", "1,1,1"]):
             done = subprocess.run(
                 [sys.executable, os.path.join(TOOLS, "firmwaresim.py"), "--port", "0", *options],
                 capture_output=True, text=True, timeout=10)

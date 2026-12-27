@@ -68,7 +68,7 @@ int main(int argc, char *argv[])
     // MCP (Model Context Protocol) automation endpoint, off by default:
     // --mcp [port]           enable JSON-RPC endpoint on 127.0.0.1 (default port 8765)
     // --mcp-port <port>      explicit port
-    // --mcp-allow-motion     unlock motion tools (gcode_send/jog/motion_control/job_control)
+    // --mcp-allow-motion     unlock motion tools (gcode_send/jog/motion_control/job_control/ui_mouse)
     quint16 mcpPort = 0;
     bool mcpAllowMotion = false;
     const QStringList argList = a.arguments();

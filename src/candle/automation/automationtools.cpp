@@ -22,6 +22,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QMouseEvent>
 #include <QOpenGLWidget>
 #include <QPainter>
 #include <QPlainTextEdit>
@@ -509,6 +510,21 @@ QJsonArray AutomationTools::toolList() const
     }
     {
         QJsonObject props;
+        QJsonObject name;
+        name["type"] = "string";
+        name["description"] = "objectName of a button.";
+        props["objectName"] = name;
+        QJsonObject action;
+        action["type"] = "string";
+        action["enum"] = QJsonArray() << "press" << "release";
+        props["action"] = action;
+        tools.append(toolDesc("ui_mouse",
+            QString::fromLatin1("Press the left mouse button on a button and keep it "
+            "down, or let it go, for press-and-hold controls.") + QLatin1String(motionWarning),
+            props, QStringList() << "objectName" << "action"));
+    }
+    {
+        QJsonObject props;
         QJsonObject accept;
         accept["type"] = "boolean";
         accept["description"] = "true: click the default/OK button of the topmost message box.";
@@ -590,7 +606,7 @@ static QString jsonCompact(const QJsonValue &value)
 void AutomationTools::call(const QString &tool, const QJsonObject &args, ResultCallback done)
 {
     static const QStringList motionTools = {
-        "gcode_send", "jog", "motion_control", "job_control"
+        "gcode_send", "jog", "motion_control", "job_control", "ui_mouse"
     };
     static const QStringList safeWidgets = {
         "cmdTop", "cmdFront", "cmdLeft", "cmdIsometric", "cmdFit", "cmdPerspective", "cmdClearConsole"
@@ -599,7 +615,7 @@ void AutomationTools::call(const QString &tool, const QJsonObject &args, ResultC
 
     if (motionTools.contains(tool) && !m_allowMotion) {
         done(textContent("Motion tools are locked. Restart Candle with --mcp-allow-motion "
-            "to enable gcode_send/jog/motion_control/job_control."), true);
+            "to enable gcode_send/jog/motion_control/job_control/ui_mouse."), true);
         return;
     }
 
@@ -1206,6 +1222,45 @@ void AutomationTools::call(const QString &tool, const QJsonObject &args, ResultC
         // triggering inline would hang this callback until the dialog closes.
         QTimer::singleShot(0, a, [a]() { a->trigger(); });
         done(textContent(QString("Triggered %1.").arg(name)), false);
+        return;
+    }
+
+    if (tool == "ui_mouse") {
+        QString name = args.value("objectName").toString();
+        QString action = args.value("action").toString();
+        if (action != "press" && action != "release") {
+            done(textContent("Unknown action (use press/release)."), true);
+            return;
+        }
+        QAbstractButton *button = qobject_cast<QAbstractButton*>(findWidget(name));
+        if (!button) {
+            done(textContent("Button not found: " + name), true);
+            return;
+        }
+
+        // A release is always delivered: a held button must be possible to let go.
+        bool press = action == "press";
+        if (press) {
+            if (!button->isVisible() || !button->isEnabled()) {
+                done(textContent(QString("'%1' is not visible or is disabled.").arg(name)), true);
+                return;
+            }
+            QWidget *modal = QApplication::activeModalWidget();
+            if (modal && modal != button->window()) {
+                done(textContent(QString("'%1' is blocked by a modal dialog.").arg(name)), true);
+                return;
+            }
+        }
+
+        // Deferred like ui_click: the release may open a modal dialog.
+        QTimer::singleShot(0, button, [button, press]() {
+            QPoint pos = button->rect().center();
+            QMouseEvent event(press ? QEvent::MouseButtonPress : QEvent::MouseButtonRelease,
+                pos, button->mapToGlobal(pos), Qt::LeftButton,
+                press ? Qt::LeftButton : Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(button, &event);
+        });
+        done(textContent(QString("%1 %2.").arg(press ? "Pressed" : "Released", name)), false);
         return;
     }
 
