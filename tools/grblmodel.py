@@ -98,6 +98,8 @@ class GrblModel:
         self.accept_m6 = accept_m6
         self.mpos = [0.0, 0.0, 0.0]
         self.received = []
+        self.discarded = []  # text a reset threw away before it was a line
+        self._partial = bytearray()
         self.error_on = None
         self._coords = [[0.0, 0.0, 0.0] for _ in range(6)]
         self._g28 = [0.0, 0.0, 0.0]
@@ -129,6 +131,8 @@ class GrblModel:
                 self._rx.append(line)
                 self._pump()
             if self._rebooted:      # re-initialising clears the receive buffer
+                rest = bytes(c for c in data[i + 1:] if c < 0x80 and c not in b"?!~\x18")
+                self.discarded += [t.decode("ascii") for t in rest.splitlines() if t]
                 break
         return self._out
 
@@ -214,6 +218,8 @@ class GrblModel:
         self._g92, self._tlo = [0.0, 0.0, 0.0], 0.0
         self._prb, self._probed = [0.0, 0.0, 0.0], 0
         self._ov = {"f": 100, "r": 100, "s": 100}
+        if self._partial:
+            self.discarded.append(self._partial.decode("ascii", "replace"))
         self._rx, self._partial = [], bytearray()
         self._busy, self._timer, self._flow = None, 0.0, None
         self._waiting_jog = None   # (target, feed) resolved before the wait

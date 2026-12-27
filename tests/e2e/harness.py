@@ -11,11 +11,15 @@ settings or serial ports. The simulator is tools/firmwaresim.py --model.
 
 The program is taken from $CANDLE_BIN, by default the install of build-dev:
     cmake --build build-dev --parallel 4 && cmake --install build-dev
+That install is refused if it is older than a source file under src/, unless
+CANDLE_E2E_ALLOW_STALE=1. Other programs are not checked.
 """
 
+import collections
 import ctypes
 import json
 import os
+import re
 import select
 import shutil
 import signal
@@ -32,7 +36,19 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 JOBS = os.path.join(HERE, "jobs")
 SIMULATOR = os.path.join(ROOT, "tools", "firmwaresim.py")
+SOURCES = os.path.join(ROOT, "src")
 DEFAULT_BINARY = os.path.join(ROOT, "build-dev", "Candle", "candle")
+
+# What Candle sends by itself while it runs a job: the parser state poll, the
+# settings and offset queries and the spindle speed update. Whole lines only.
+# Nothing here may move the machine or switch anything on or off.
+KNOWN_TRAFFIC = tuple(map(re.compile, (r"\$G", r"\$\$", r"\$#", r"S\d+")))
+
+# Other lines Candle writes on its own or for a button: a job line reading the
+# same could not be told apart from them.
+CANDLES_OWN = KNOWN_TRAFFIC + tuple(map(re.compile, (
+    r"M5", r"M3 S\d+", r"M2", r"G90", r"\$(H|X|C|SLP)", r"\$J=.*",
+    r"G2[01]G(53G90|92)X.*")))
 
 # The machine of the simulator: X and Y home to their low end, Z to the top.
 HOME_SIGN = (1, 1, -1)
@@ -59,6 +75,81 @@ def file_lines(path):
     """The lines Candle sends for a G-code file: trimmed, blank ones dropped."""
     with open(path, encoding="ascii") as f:
         return [line.strip() for line in f if line.strip()]
+
+
+class UnexpectedLines(AssertionError):
+    """The machine got lines that neither the job nor the test accounts for."""
+
+
+def _matches(line, patterns):
+    return any(line == p if isinstance(p, str) else p.fullmatch(line) for p in patterns)
+
+
+def check_job(lines):
+    """Refuse a job with lines that could be taken for Candle's own."""
+    clashes = [line for line in lines if _matches(line, CANDLES_OWN)]
+    if clashes:
+        raise ValueError(f"job lines Candle also writes by itself: {clashes!r}; "
+                         "add a comment to them")
+
+
+def judge_lines(received, discarded, job, declared=(), also=()):
+    """Candle.program_lines() on given traffic; see there."""
+    job_texts = set(job)
+    declared_left = collections.Counter(declared)
+    program, unexpected = [], []
+    for line in received:
+        if line in job_texts:
+            program.append(line)
+        elif _matches(line, KNOWN_TRAFFIC) or _matches(line, also):
+            pass
+        elif declared_left[line]:
+            declared_left[line] -= 1
+        else:
+            unexpected.append(line)
+    # A line a reset cut off is fine if it was the beginning of an expected one.
+    expected = [*job_texts, *declared, "$G", "$$", "$#",
+                *(a for a in also if isinstance(a, str))]
+    for text in discarded:
+        if not (any(line.startswith(text) for line in expected)
+                or _matches(text, KNOWN_TRAFFIC) or _matches(text, also)):
+            unexpected.append(text)
+    if unexpected:
+        raise UnexpectedLines(
+            f"the machine got lines that are not in the job: {unexpected!r}")
+    return program
+
+
+def stale_source(binary, sources):
+    """A source file newer than the installed program, or None.
+
+    Compiled sources are compared with the newest program or library of the
+    install. The Candle plugins are copied as they are, so each is compared
+    with its installed copy. Translation sources are not compiled.
+    """
+    install = os.path.dirname(binary)
+    built = os.path.getmtime(binary)
+    for folder, _, names in os.walk(install):
+        for name in names:
+            if ".so" in name:
+                built = max(built, os.path.getmtime(os.path.join(folder, name)))
+    for folder, _, names in os.walk(sources):
+        for name in names:
+            if name.startswith(".") or name.endswith(("~", ".ts", ".pyc")):
+                continue
+            path = os.path.join(folder, name)
+            inside = os.path.relpath(path, sources)
+            if inside.split(os.sep)[0] == "candleplugins":
+                if name.endswith(".pro"):  # not installed
+                    continue
+                copy = os.path.join(install, inside)
+                have = os.path.getmtime(copy) if os.path.exists(copy) else 0
+            else:
+                have = built
+            # installing keeps whole seconds at least
+            if int(os.path.getmtime(path)) > int(have):
+                return path
+    return None
 
 
 # --- Candle's settings file ------------------------------------------------
@@ -109,13 +200,17 @@ def _die_with_parent():
 
 
 def _stop(process):
+    """End a child, by force if asking fails, is ignored or is interrupted."""
     if process and process.poll() is None:
-        process.terminate()
         try:
+            process.terminate()
             process.wait(5)
         except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait()
+            pass
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
 
 
 def _free_port():
@@ -149,7 +244,8 @@ class Candle:
         self._candle = self._sim = self._xvfb = None
         self._control = None
         self._job_lines = None
-        self._mark = 0
+        self._mark = self._discard_mark = 0
+        self._declared = []  # lines the harness itself has made Candle send
         self._http = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
     # --- start and stop ----------------------------------------------------
@@ -183,19 +279,41 @@ class Candle:
             # own, which may point at a real machine.
             raise RuntimeError(f"{self.binary} is a portable copy (portable.ini); "
                                "the tests need a normal install")
+        if (os.path.realpath(self.binary) == os.path.realpath(DEFAULT_BINARY)
+                and os.environ.get("CANDLE_E2E_ALLOW_STALE") != "1"):
+            newer = stale_source(self.binary, SOURCES)
+            if newer:
+                raise RuntimeError(
+                    f"{self.binary} is older than {newer}. Run\n"
+                    "  cmake --build build-dev --parallel 4 && cmake --install build-dev\n"
+                    "or set CANDLE_E2E_ALLOW_STALE=1 to test it anyway.")
         if not shutil.which("Xvfb"):
             raise RuntimeError("Xvfb is not installed (package xvfb)")
 
     def _close(self, failed):
+        """Shut everything down. Every step runs, whatever an earlier one did."""
+        control, self._control = self._control, None
+        steps = []
         if failed:
-            sys.stderr.write(self._logs())
-        if self._control:
-            self._control[1].close()
-            self._control[0].close()
-            self._control = None
-        for process in (self._candle, self._sim, self._xvfb):
-            _stop(process)
-        shutil.rmtree(self.dir, ignore_errors=True)
+            steps.append(lambda: sys.stderr.write(self._logs()))
+        if control:
+            steps += [control[1].close, control[0].close]
+        steps += [lambda p=p: _stop(p) for p in (self._candle, self._sim, self._xvfb)]
+        steps.append(lambda: shutil.rmtree(self.dir, ignore_errors=True))
+
+        errors, interrupt = [], None
+        for step in steps:
+            try:
+                step()
+            except Exception as e:
+                sys.stderr.write(f"cleaning up: {e!r}\n")
+                errors.append(e)
+            except BaseException as e:  # Ctrl-C: finish, then pass it on
+                interrupt = e
+        if interrupt:
+            raise interrupt
+        if errors and not failed:  # do not hide the failure of the test
+            raise errors[0]
 
     def _spawn(self, name, command, **options):
         with open(os.path.join(self.dir, name + ".log"), "ab") as log:
@@ -445,12 +563,14 @@ class Candle:
 
     def unlock(self):
         """$X with the Unlock button."""
+        self._declared.append("$X")
         self.click("cmdUnlock")
         self._wait_device("Idle")
 
     def home(self):
         """$H with the Home button; Candle queries the offsets afterwards."""
         queries = self.received().count("$#")
+        self._declared.append("$H")
         self.click("cmdHome")
         # GRBL answers nothing while homing, so the state seen just after the
         # click is stale: wait for what Candle sends once homing has finished.
@@ -460,7 +580,9 @@ class Candle:
     def set_offset(self, x, y, z, p=1):
         """Store a work zero, in machine coordinates, in G54 (p=1) to G59."""
         queries = self.received().count("$#")
-        self.tool("gcode_send", command=f"G10 L2 P{p} X{x} Y{y} Z{z}", waitMs=0)
+        command = f"G10 L2 P{p} X{x} Y{y} Z{z}"
+        self._declared.append(command)
+        self.tool("gcode_send", command=command, waitMs=0)
         self.wait(lambda: self.received().count("$#") > queries, 10, "the offset to be stored")
 
     def prepare(self):
@@ -475,25 +597,43 @@ class Candle:
         """Load a G-code file (a name in jobs/ or a path) into Candle."""
         path = os.path.join(JOBS, job)
         lines = file_lines(path)
+        check_job(lines)
         self.tool("file_load", path=path)
         # the table always ends with one empty row
         self.wait(lambda: self.state()["program"]["lineCount"] == len(lines) + 1,
                   what=f"{job} to load")
-        self._job_lines = set(lines)
+        self._job_lines = lines
         self._mark = len(self.received())
+        self._discard_mark = len(self.discarded())
+        self._declared = []
 
-    def program_lines(self):
+    def discarded(self):
+        """Text the machine threw away because a reset caught it."""
+        return self.sim({"get": "discarded"})["discarded"]
+
+    def program_lines(self, also=()):
         """The lines of the loaded file that the machine has received, in order.
 
-        Candle mixes its own traffic into the stream: "$G" polls, "$#" and
-        "$$" queries, the M2 of an abort, the modal state and offsets it
-        restores afterwards, and whatever a test types. A received line counts
-        only if its text is a line of the loaded file and it arrived after
-        load(). It is not matched against the file's order or count, so a line
-        sent twice, out of order or missing shows as such. The jobs in jobs/
-        therefore must not contain a line Candle also writes by itself (such
-        as M2); start and end commands are off in the harness's settings.
+        Only lines that arrived since load() count. Each must be one of these,
+        or UnexpectedLines is raised:
+          - a line of the loaded file (returned, the only ones that are);
+          - Candle's own traffic while a job runs: KNOWN_TRAFFIC, which holds
+            nothing that moves the machine or switches anything;
+          - a line this harness made Candle send with home(), unlock() or
+            set_offset(), once for each call;
+          - a line matching "also": exact texts or compiled patterns for what
+            the test makes Candle send on purpose (buttons, gcode_send, the M2
+            and restore lines of an abort, jogging).
+        Job lines are not matched against the file's order or count, so a line
+        sent twice, out of order or missing shows in the result.
+
+        A reset (^X) can catch a line half way, or arrive just before one. The
+        machine never executes such text and it is not returned, but it is
+        checked: unless it is the beginning of an accepted line it raises too.
+        A line still without its end when this is called is not judged yet.
         """
         if self._job_lines is None:
             raise ValueError("no job loaded: use load() or Candle(job=...)")
-        return [line for line in self.received()[self._mark:] if line in self._job_lines]
+        return judge_lines(self.received()[self._mark:],
+                           self.discarded()[self._discard_mark:],
+                           self._job_lines, self._declared, also)

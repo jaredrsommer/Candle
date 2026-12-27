@@ -23,7 +23,8 @@ behaviour with motion over time, hold, jog, homing, offsets and alarms.
   --accept-m6     take M6 like some firmware does; stock Grbl answers error:20
   --control PORT  JSON lines, one request per line: {"alarm":1},
                   {"error_on":"X5"}, {"get":"state"} (also mpos, received,
-                  spindle, wco, overflows, ov (override percentages) and
+                  spindle, wco, overflows, discarded (text a reset threw
+                  away), ov (override percentages) and
                   realtime (real-time bytes received, without "?")
   --home-sign X,Y,Z  direction of the homing switch per axis, 1 or -1
                   (default -1,-1,-1); travel runs from 0 towards it
@@ -147,7 +148,7 @@ class Machine:
                     return {name: list(self.realtime)}
                 if name == "wco":
                     return {name: self.model.wco()}
-                if name in ("state", "mpos", "received", "spindle"):
+                if name in ("state", "mpos", "received", "discarded", "spindle"):
                     return {name: getattr(self.model, name)}
                 return {"error": "unknown request"}
             return {"ok": True}

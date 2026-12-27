@@ -646,6 +646,22 @@ class Injection(Base):
         self.assertEqual(send(m, "G0 X1"), ["error:9"])
 
 
+class Discarded(unittest.TestCase):
+    """Text a reset throws away stays visible."""
+
+    def test_a_half_line_and_what_follows_the_reset(self):
+        m = free()
+        m.feed(b"G0 X1\nG1 Z-1")
+        m.feed(b"0 F2\x18G0 X4\nG1?")
+        self.assertEqual(m.received, ["G0 X1"])
+        self.assertEqual(m.discarded, ["G1 Z-10 F2", "G0 X4", "G1"])
+
+    def test_nothing_from_an_ordinary_reset(self):
+        m = free()
+        m.feed(b"G0 X1\n\x18")
+        self.assertEqual(m.discarded, [])
+
+
 class Server(unittest.TestCase):
     def start(self, *options):
         """Run the simulator; return functions to talk to it."""
