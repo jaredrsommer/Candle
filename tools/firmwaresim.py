@@ -19,6 +19,8 @@ without a feedback line, like the real protocol.
 --model swaps the canned replies for grblmodel.GrblModel: standard Grbl 1.1
 behaviour with motion over time, hold, jog, homing, offsets and alarms.
   --speed N       run the machine N times faster than real time
+  --set N=VALUE   change a setting (repeatable); $32 is 0 here unless set
+  --accept-m6     take M6 like some firmware does; stock Grbl answers error:20
   --control PORT  JSON lines, one request per line: {"alarm":1},
                   {"error_on":"X5"}, {"get":"state"} (also mpos, received,
                   spindle, wco, overflows)
@@ -31,8 +33,6 @@ import socketserver
 import sys
 import threading
 import time
-
-from grblmodel import BufferOverflow, GrblModel
 
 BANNER_ARM32 = ["Grbl 1.1f ['$' for help]", "Grbl for ARM32", "Version:ARM32 V2.7"]
 BANNER_PLAIN = ["Grbl 1.1f ['$' for help]"]
@@ -63,14 +63,20 @@ SETTINGS_DESC = [
 
 SETTINGS_PLAIN = [(n, v) for (n, v, _) in SETTINGS_DESC]
 
+# The modelled machine is a router with a spindle: laser mode is off.
+MODEL_SETTINGS = {**dict(SETTINGS_PLAIN), "32": "0"}
+
 TICK = 0.01  # seconds between model steps
 
 
 class Machine:
     """Drives one GrblModel in real time; the machine outlives connections."""
 
-    def __init__(self, speed):
-        self.model = GrblModel(dict(SETTINGS_PLAIN))
+    def __init__(self, speed, overrides=None, accept_m6=False):
+        import grblmodel  # only --model needs it
+        self.overflow_error = grblmodel.BufferOverflow
+        self.model = grblmodel.GrblModel({**MODEL_SETTINGS, **(overrides or {})},
+                                         accept_m6=accept_m6)
         self.speed = speed
         self.lock = threading.Lock()
         self.client = None  # wfile of the connected sender
@@ -104,14 +110,14 @@ class Machine:
     def receive(self, data):
         with self.lock:
             self.advance()
-            for b in data:
+            while data:
                 seen = len(self.model.received)
                 try:
-                    out = self.model.feed(bytes([b]))
-                except BufferOverflow as e:  # real Grbl drops the byte
+                    out, data = self.model.feed(data), b""
+                except self.overflow_error as e:  # real Grbl drops the byte
                     self.overflows += 1
                     print(f"[sim] BUFFER OVERFLOW: {e}", flush=True)
-                    continue
+                    out, data = e.replies, e.rest
                 for line in self.model.received[seen:]:
                     print(f"[sim] << {line}", flush=True)
                 self.send(out)
@@ -122,6 +128,8 @@ class Machine:
             if "alarm" in request:
                 self.send(self.model.trigger_alarm(int(request["alarm"])))
             elif "error_on" in request:
+                if not isinstance(request["error_on"], (str, type(None))):
+                    return {"error": "error_on takes a string or null"}
                 self.model.error_on = request["error_on"]
             else:
                 name = request.get("get")
@@ -241,6 +249,18 @@ class Handler(socketserver.StreamRequestHandler):
             self.send_lines([])
 
 
+def setting(text):
+    """Parse one --set N=VALUE."""
+    number, _, value = text.partition("=")
+    try:
+        float(value)
+    except ValueError:
+        value = None
+    if value is None or number not in MODEL_SETTINGS:
+        raise argparse.ArgumentTypeError(f"expected a known setting as N=VALUE, got {text!r}")
+    return number, value
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--host", default="127.0.0.1")
@@ -253,14 +273,19 @@ def main():
                     help="with --model: time multiplier")
     ap.add_argument("--control", type=int, metavar="PORT",
                     help="with --model: port for JSON test requests")
+    ap.add_argument("--set", type=setting, action="append", default=[], metavar="N=VALUE",
+                    help="with --model: change a setting (repeatable)")
+    ap.add_argument("--accept-m6", action="store_true",
+                    help="with --model: take M6 instead of answering error:20")
     args = ap.parse_args()
-    if args.control is not None and not args.model:
-        ap.error("--control needs --model")
+    if not args.model and (args.control is not None or args.set or args.accept_m6):
+        ap.error("--control, --set and --accept-m6 need --model")
 
     socketserver.TCPServer.allow_reuse_address = True
     with socketserver.ThreadingTCPServer((args.host, args.port), Handler) as srv:
         srv.plain = args.plain
-        srv.machine = Machine(args.speed) if args.model else None
+        srv.machine = (Machine(args.speed, dict(args.set), args.accept_m6)
+                       if args.model else None)
         if args.control is not None:
             control = socketserver.ThreadingTCPServer((args.host, args.control), ControlHandler)
             control.daemon_threads = True

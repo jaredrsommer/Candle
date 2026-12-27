@@ -5,6 +5,8 @@ passes in step(dt), and both return the lines GRBL would send. Behaviour follows
 the GRBL 1.1 wiki ("Interface", "Commands") and source (gnea/grbl: protocol.c,
 system.c, gcode.c, motion_control.c, limits.c, serial.c, report.c, main.c).
 
+M6 is refused as stock GRBL does, unless accept_m6 is set.
+
 Simplified: no look-ahead (every move starts and ends at rest), arcs run as a
 straight move at their arc length, G38 probes always succeed at the target, and
 travel is -travel..0 or 0..travel depending on the homing direction.
@@ -59,7 +61,15 @@ OVERRIDES = {
 
 
 class BufferOverflow(Exception):
-    """The sender put more unanswered bytes on the wire than GRBL can hold."""
+    """The sender put more unanswered bytes on the wire than GRBL can hold.
+
+    The byte that did not fit is lost. `replies` holds what feed() had already
+    produced, `rest` the bytes it had not read yet.
+    """
+
+    def __init__(self, message, replies, rest):
+        super().__init__(message)
+        self.replies, self.rest = replies, rest
 
 
 class Move:
@@ -82,9 +92,10 @@ def xyz(values):
 
 
 class GrblModel:
-    def __init__(self, settings, home_sign=(-1, -1, -1)):
+    def __init__(self, settings, home_sign=(-1, -1, -1), accept_m6=False):
         self.settings = {int(k): str(v) for k, v in settings.items()}
         self.home_sign = tuple(home_sign)
+        self.accept_m6 = accept_m6
         self.mpos = [0.0, 0.0, 0.0]
         self.received = []
         self.error_on = None
@@ -102,25 +113,29 @@ class GrblModel:
 
     def feed(self, data):
         self._out = []
-        for b in data:
+        self._rebooted = False
+        for i, b in enumerate(data):
             if b >= 0x80 or b in b"?!~\x18":
                 self._realtime(b)
-                continue
-            if self._rx_used() >= RX_BUFFER_SIZE:
-                raise BufferOverflow(f"more than {RX_BUFFER_SIZE} unanswered bytes")
-            if b not in b"\r\n":
+            elif self._rx_used() >= RX_BUFFER_SIZE:
+                raise BufferOverflow(f"more than {RX_BUFFER_SIZE} unanswered bytes",
+                                     self._out, data[i + 1:])
+            elif b not in b"\r\n":
                 self._partial.append(b)
-                continue
-            line = self._partial.decode("ascii")
-            self._partial.clear()
-            self.received.append(line)
-            self._rx.append(line)
-            self._pump()
+            else:
+                line = self._partial.decode("ascii")
+                self._partial.clear()
+                self.received.append(line)
+                self._rx.append(line)
+                self._pump()
+            if self._rebooted:      # re-initialising clears the receive buffer
+                break
         return self._out
 
     def step(self, dt):
         self._out = []
         self._pump()
+        self._stop_reached()
         while dt > EPS and not self._critical:
             if self._busy == "home" or (self._busy == "dwell" and not self._stopping):
                 used = min(dt, self._timer)
@@ -134,6 +149,7 @@ class GrblModel:
             else:
                 break
             self._pump()
+            self._stop_reached()
         return self._out
 
     def trigger_alarm(self, n):
@@ -148,6 +164,7 @@ class GrblModel:
         self._alarm = True
         if n in (4, 5):           # probe failures: no reset, the line completes
             self._stop_dead()
+            self._waiting_jog = None
             if self._busy:
                 self._busy = None
                 self._finish()
@@ -199,7 +216,9 @@ class GrblModel:
         self._ov = {"f": 100, "r": 100, "s": 100}
         self._rx, self._partial = [], bytearray()
         self._busy, self._timer, self._flow = None, 0.0, None
+        self._waiting_jog = None   # (target, feed) resolved before the wait
         self._dwelled = self._check = self._critical = False
+        self._rebooted = True
         self._spindle_stopped = self._report_due = False
         self._stop_dead()
 
@@ -207,10 +226,23 @@ class GrblModel:
         self._planner = []
         self._s = self._v = 0.0
         self._stopping = None          # "hold", "cancel" or "soft"
+        self._halting = False          # a stop asked of queued moves, until step()
         self._pos = self.mpos[:]       # parser position, machine coordinates
 
     def _held(self):
-        return self._stopping is not None and self._v == 0
+        return self._stopping is not None and self._v == 0 and not self._halting
+
+    def _stop(self, how):
+        """Start a hold, jog cancel or soft limit stop."""
+        self._stopping = how
+        self._halting = bool(self._planner)
+
+    def _stop_reached(self):
+        """Time is passing: let a requested stop complete if nothing moves."""
+        if self._halting:
+            self._halting = False
+            self._settle()
+            self._pump()
 
     def _rx_used(self):
         return len(self._partial) + sum(len(line) + 1 for line in self._rx)
@@ -244,9 +276,7 @@ class GrblModel:
         elif b == ord("!"):
             if not (self._alarm or self._check or self._stopping or self._busy == "home"):
                 jogging = self._planner and self._planner[0].kind == "jog"
-                self._stopping = "cancel" if jogging else "hold"
-                self._settle()
-                self._pump()
+                self._stop("cancel" if jogging else "hold")
         elif b == ord("~"):
             if self._stopping == "hold" and self._held():
                 self._stopping = None
@@ -254,9 +284,7 @@ class GrblModel:
                 self._pump()
         elif b == 0x85:
             if self.state == "Jog" and not self._stopping:
-                self._stopping = "cancel"
-                self._settle()
-                self._pump()
+                self._stop("cancel")
         elif b == 0x9E:
             if self.state == "Hold:0" and self._spindle_mode != 5:
                 self._spindle_stopped = not self._spindle_stopped
@@ -291,7 +319,7 @@ class GrblModel:
 
     # --- motion -----------------------------------------------------------
 
-    def _add_move(self, end, kind, arc=None):
+    def _add_move(self, end, kind, arc=None, feed=None):
         start = self._pos
         self._pos = end[:]
         delta = [b - a for a, b in zip(start, end)]
@@ -305,7 +333,8 @@ class GrblModel:
             return
         rate = min(self._setting(110 + i) / 60 / u for i, u in enumerate(shares) if u)
         accel = min(self._setting(120 + i) / u for i, u in enumerate(shares) if u)
-        move = Move(start[:], end[:], kind, self._feed / 60, length, rate, accel)
+        feed = self._feed if feed is None else feed   # $J leaves the modal feed
+        move = Move(start[:], end[:], kind, feed / 60, length, rate, accel)
         if self._setting(21):
             hits = []
             for i, d in enumerate(delta):
@@ -407,6 +436,13 @@ class GrblModel:
                 self._finish()
             elif self._busy or self._stopping or not self._rx:
                 return
+            elif self._waiting_jog:     # already parsed: queue it as it was
+                if len(self._planner) >= PLANNER_SIZE:
+                    return
+                target, feed = self._waiting_jog
+                self._waiting_jog = None
+                self._add_move(target, "jog", feed=feed)
+                self._finish()
             else:
                 result = self._execute(self._rx[0])
                 if result in (WAIT, SILENT):
@@ -529,7 +565,7 @@ class GrblModel:
                 if fraction:
                     return ERR_NOT_INTEGER
                 group = M_GROUPS.get(whole)
-                if group is None:
+                if group is None or (whole == 6 and not self.accept_m6):
                     return ERR_UNSUPPORTED
                 if group in m:
                     return ERR_MODAL_GROUP
@@ -627,10 +663,9 @@ class GrblModel:
             if self._setting(20) and self._outside(target):
                 return ERR_TRAVEL
             if len(self._planner) >= PLANNER_SIZE:
+                self._waiting_jog = target, feed
                 return WAIT
-            kept, self._feed = self._feed, feed     # $J does not change the modal feed
-            self._add_move(target, "jog")
-            self._feed = kept
+            self._add_move(target, "jog", feed=feed)
             return 0
 
         # Wait for whatever GRBL would wait for.
@@ -662,6 +697,10 @@ class GrblModel:
                 or (speed != self._speed and spindle_mode != 5 and not cutting))
         if sync and self._planner:
             return WAIT
+        if self._setting(20) and any(self._outside(p) for p, _ in moves):
+            self._stop("soft")             # stop first, then alarm
+            self._settle()
+            return SILENT
         if len(self._planner) + len(moves) > PLANNER_SIZE:
             return WAIT
         if nonmodal == 4 and not self._dwelled and not self._check:
@@ -693,10 +732,6 @@ class GrblModel:
         elif nonmodal == 92.1:
             self._g92 = [0.0, 0.0, 0.0]
 
-        if not self._check and self._setting(20) and any(self._outside(p) for p, _ in moves):
-            self._stopping = "soft"        # stop first, then alarm
-            self._settle()
-            return SILENT
         for end, kind in moves:
             if self._check:
                 self._pos = end[:]

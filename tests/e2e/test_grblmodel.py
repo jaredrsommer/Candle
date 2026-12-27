@@ -3,6 +3,8 @@
 Run: python3 -m unittest tests/e2e/test_grblmodel.py
 """
 
+import contextlib
+import io
 import json
 import os
 import socket
@@ -13,18 +15,18 @@ import unittest
 TOOLS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "tools")
 sys.path.insert(0, TOOLS)
 
-from firmwaresim import SETTINGS_PLAIN  # noqa: E402
+from firmwaresim import MODEL_SETTINGS, Machine  # noqa: E402
 from grblmodel import BufferOverflow, GrblModel  # noqa: E402
 
 BANNER = "Grbl 1.1f ['$' for help]"
 UNLOCK = "[MSG:'$H'|'$X' to unlock]"
 
 
-def make(home_sign=(-1, -1, -1), **overrides):
+def make(home_sign=(-1, -1, -1), accept_m6=False, **overrides):
     """A model with the simulator's settings; override with s20=1 etc."""
-    settings = dict(SETTINGS_PLAIN)
+    settings = dict(MODEL_SETTINGS)
     settings.update({k[1:]: str(v) for k, v in overrides.items()})
-    return GrblModel(settings, home_sign)
+    return GrblModel(settings, home_sign, accept_m6)
 
 
 def free(**overrides):
@@ -236,6 +238,26 @@ class Hold(Base):
         m.feed(b"~")
         self.assertEqual(m.state, "Idle")
 
+    def test_a_stop_with_moves_queued_completes_on_the_next_step(self):
+        for line, byte, state in (("G1 X10 F600", b"!", "Hold:1"),
+                                  ("$J=X10F600", b"!", "Jog"),
+                                  ("$J=X10F600", b"\x85", "Jog")):
+            m = free()
+            send(m, line)
+            m.feed(byte)
+            self.assertEqual(m.state, state)
+            self.assertEqual(m.feed(b"\x18"), ["ALARM:3", BANNER, UNLOCK])
+
+    def test_hold_and_resume_in_one_write_stays_held(self):
+        m = free()
+        send(m, "G1 X10 F600")
+        self.assertEqual(m.feed(b"!~"), [])
+        self.assertEqual(m.state, "Hold:1")
+        m.step(0.01)
+        self.assertEqual(m.state, "Hold:0")
+        run(m)
+        self.assertPos(m.mpos, [0, 0, 0])
+
     def test_hold_pauses_a_dwell(self):
         m = free()
         send(m, "G4 P1")
@@ -358,13 +380,27 @@ class Jog(Base):
         self.assertEqual(m.state, "Idle")
         self.assertPos(m.mpos, [2.5, 0, 0])
 
-    def test_cancelling_a_jog_that_has_not_moved_runs_what_was_waiting(self):
+    def test_a_waiting_jog_keeps_its_target_through_a_cancel(self):
         for byte in (b"!", b"\x85"):
-            m = free()
-            send(m, *["$J=G91X1F600"] * 16)     # the last one waits for room
-            self.assertEqual(m.feed(byte), ["ok"])
-            run(m)
-            self.assertPos(m.mpos, [1, 0, 0])
+            for moved in (0.0, 0.3):
+                m = free()
+                send(m, *["$J=G91X1F600"] * 16)     # the last one waits for room
+                m.step(moved)
+                self.assertEqual(m.feed(byte), [])
+                self.assertEqual(run(m), ["ok"])
+                self.assertEqual(m.state, "Idle")
+                self.assertPos(m.mpos, [16, 0, 0])
+                send(m, "$J=G91X1F600")
+                run(m)
+                self.assertPos(m.mpos, [17, 0, 0])
+
+    def test_reset_forgets_a_waiting_jog(self):
+        m = free()
+        send(m, *["$J=G91X1F600"] * 16)
+        m.feed(b"\x18")
+        send(m, "$X", "$J=G91X1F600")
+        run(m)
+        self.assertPos(m.mpos, [1, 0, 0])
 
     def test_jog_rules(self):
         m = free()
@@ -472,6 +508,29 @@ class Limits(Base):
         self.assertPos(m.mpos, [-15, 0, 0])
 
 
+    def test_soft_limit_in_check_mode(self):
+        m = free(s20=1)
+        send(m, "$C")
+        self.assertEqual(send(m, "G0 X500"), ["ALARM:2", "[MSG:Reset to continue]"])
+        self.assertEqual(send(m, "G0 X-1"), [])
+        self.assertEqual(m.feed(b"\x18"), [BANNER, UNLOCK])
+        self.assertEqual(m.state, "Alarm")
+
+    def test_soft_limit_is_checked_before_waiting_for_room(self):
+        m = free(s20=1)
+        send(m, *[f"G1 X-{i} F600" for i in range(1, 16)])
+        m.step(0.3)
+        self.assertEqual(send(m, "G1 X1"), [])
+        self.assertEqual(m.state, "Hold:1")
+        self.assertEqual(run(m), ["ALARM:2", "[MSG:Reset to continue]"])
+        self.assertGreater(m.mpos[0], -1)
+
+    def test_soft_limit_reached_by_a_line_that_was_waiting(self):
+        m = free(s20=1)
+        send(m, "G1 X-1 F600", "M3 S100", "G1 X-5", "G1 X1")
+        self.assertEqual(run(m), ["ok", "ok", "ALARM:2", "[MSG:Reset to continue]"])
+
+
 class Parser(Base):
     def test_unknown_and_malformed_words_get_error_codes(self):
         m = free()
@@ -486,10 +545,14 @@ class Parser(Base):
 
     def test_comments_spaces_case_and_accepted_words(self):
         m = free()
-        lines = ["g21 g17 g90 g94 (setup)", "; comment", "G18", "G19", "T1 M6", "M7", "M8",
+        lines = ["g21 g17 g90 g94 (setup)", "; comment", "G18", "G19", "T1", "M7", "M8",
                  "M9", "M4 S10", "M5", "G40 G49 G61", "N10 F100"]
         self.assertEqual(send(m, *lines), ["ok"] * len(lines))
         self.assertEqual(m.received, lines)
+
+    def test_m6_is_unsupported_unless_the_firmware_takes_it(self):
+        self.assertEqual(send(free(), "T1 M6"), ["error:20"])
+        self.assertEqual(send(free(accept_m6=True), "T1 M6"), ["ok"])
 
     def test_system_queries(self):
         m = free()
@@ -542,6 +605,24 @@ class RealtimeAndBuffer(Base):
         with self.assertRaises(BufferOverflow):
             m.feed(b"G")
 
+    def test_bytes_after_a_reset_in_the_same_write_are_lost(self):
+        m = free()
+        self.assertEqual(m.feed(b"\x18G0 X5\n?"), [BANNER])
+        self.assertEqual(m.received, [])
+        self.assertEqual(send(m, "G0 X1"), ["ok"])
+        run(m)
+        send(m, "$C")
+        self.assertEqual(m.feed(b"$C\nG0 X9\n"), ["[MSG:Disabled]", "ok", BANNER])
+        self.assertEqual(m.received[-1], "$C")
+
+    def test_overflow_keeps_the_replies_and_the_unread_bytes(self):
+        m = free()
+        m.feed(b"!")
+        with self.assertRaises(BufferOverflow) as raised:
+            m.feed(b"?" + b"G" * 129 + b"?")
+        self.assertTrue(raised.exception.replies[0].startswith("<Hold:0|"))
+        self.assertEqual(raised.exception.rest, b"?")
+
     def test_answered_lines_free_the_buffer(self):
         m = free()
         self.assertEqual(len(m.feed(b"G21\n" * 100)), 100)
@@ -566,7 +647,8 @@ class Injection(Base):
 
 
 class Server(unittest.TestCase):
-    def test_model_and_control_ports(self):
+    def start(self, *options):
+        """Run the simulator; return functions to talk to it."""
         ports = []
         for _ in range(2):
             with socket.socket() as s:
@@ -574,7 +656,7 @@ class Server(unittest.TestCase):
                 ports.append(s.getsockname()[1])
         sim = subprocess.Popen(
             [sys.executable, os.path.join(TOOLS, "firmwaresim.py"), "--model", "--speed", "50",
-             "--port", str(ports[0]), "--control", str(ports[1])],
+             "--port", str(ports[0]), "--control", str(ports[1]), *options],
             stdout=subprocess.PIPE, text=True)
         self.addCleanup(sim.wait)
         self.addCleanup(sim.stdout.close)
@@ -596,17 +678,76 @@ class Server(unittest.TestCase):
             ctl.sendall((json.dumps(request) + "\n").encode())
             return json.loads(ctl_in.readline())
 
-        dev.sendall(b"\x18")
+        return dev.sendall, line, control
+
+    def test_model_and_control_ports(self):
+        write, line, control = self.start()
+        write(b"\x18")
         self.assertEqual([line(), line()], [BANNER, UNLOCK])
         self.assertEqual(control({"get": "state"}), {"state": "Alarm"})
-        dev.sendall(b"$H\n")
+        write(b"$H\n")
         self.assertEqual(line(), "ok")          # sent by the clock, not by input
         self.assertEqual(control({"error_on": "X-5"}), {"ok": True})
-        dev.sendall(b"G0 X-5\n")
+        write(b"G0 X-5\n")
         self.assertEqual(line(), "error:20")
         self.assertEqual(control({"alarm": 1}), {"ok": True})
         self.assertEqual([line(), line()], ["ALARM:1", "[MSG:Reset to continue]"])
         self.assertEqual(control({"get": "received"}), {"received": ["$H", "G0 X-5"]})
+
+    def test_setting_and_m6_options(self):
+        write, line, _ = self.start("--set", "32=1", "--set", "130=250", "--accept-m6")
+        write(b"$$\n")
+        settings = []
+        while not settings or settings[-1] != "ok":
+            settings.append(line())
+        self.assertIn("$32=1", settings)
+        self.assertIn("$130=250", settings)
+        write(b"$X\nM6\n")
+        self.assertEqual([line(), line(), line()], ["[MSG:Caution: Unlocked]", "ok", "ok"])
+
+    def test_bad_options_are_refused(self):
+        for options in (["--model", "--set", "999=1"], ["--model", "--set", "32"],
+                        ["--model", "--set", "32=on"], ["--set", "32=1"], ["--accept-m6"]):
+            done = subprocess.run(
+                [sys.executable, os.path.join(TOOLS, "firmwaresim.py"), "--port", "0", *options],
+                capture_output=True, text=True, timeout=10)
+            self.assertEqual(done.returncode, 2, options)
+
+
+class Driver(unittest.TestCase):
+    """firmwaresim.Machine without sockets."""
+
+    def test_laser_mode_is_off_unless_set(self):
+        self.assertEqual(Machine(1).model.settings[32], "0")
+        for overrides, held in (({}, 500), ({"32": "1"}, 0)):
+            model = Machine(1, overrides).model
+            send(model, "$X", "M3 S500", "G91 G1 X-30 F600")
+            model.step(1.5)
+            model.feed(b"!")
+            model.step(5)
+            self.assertEqual(model.state, "Hold:0")
+            self.assertEqual(model.spindle, held)
+
+    def test_error_on_must_be_a_string_or_null(self):
+        machine = Machine(1)
+        for bad in (5, ["X5"], {}, True):
+            self.assertIn("error", machine.control({"error_on": bad}), bad)
+            self.assertIsNone(machine.model.error_on)
+        for good in ("X5", None):
+            self.assertEqual(machine.control({"error_on": good}), {"ok": True})
+            self.assertEqual(machine.model.error_on, good)
+
+    def test_an_overflow_does_not_lose_the_rest_of_the_write(self):
+        machine = Machine(1)
+        machine.client = io.BytesIO()
+        with contextlib.redirect_stdout(io.StringIO()):
+            machine.receive(b"!" + b"G" * 129 + b"?")
+        self.assertEqual(machine.overflows, 1)
+        self.assertIn(b"Bf:15,0|", machine.client.getvalue())
+
+    def test_the_model_is_only_imported_when_used(self):
+        code = "import sys, firmwaresim; sys.exit('grblmodel' in sys.modules)"
+        self.assertEqual(subprocess.run([sys.executable, "-c", code], cwd=TOOLS).returncode, 0)
 
 
 if __name__ == "__main__":
