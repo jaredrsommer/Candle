@@ -61,6 +61,8 @@
 
 #include "tablehistorymanager/tablehistorymanager.h"
 
+class ShopController;
+
 namespace Ui {
 class frmMain;
 class frmProgram;
@@ -120,6 +122,7 @@ class frmMain : public QMainWindow
     friend class ScriptDevice;
     friend class ScriptSender;
     friend class AutomationTools;
+    friend class ShopController;
 
 public:
     explicit frmMain(QWidget *parent = 0);
@@ -464,6 +467,9 @@ private:
     // Theme
     QPalette m_defaultPalette;
     QString m_defaultStyleName;
+
+    // Shop view
+    ShopController *m_shop;
 
     // Futures
     QFuture<void> m_updateParserFuture;

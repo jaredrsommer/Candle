@@ -64,6 +64,7 @@ private:
 
     QJsonObject machineStateObject() const;
     QJsonObject programSummaryObject() const;
+    QJsonObject shopStateObject() const;
 
     void runGcode(const QStringList &commands, int waitMs, ResultCallback done);
 

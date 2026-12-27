@@ -24,10 +24,11 @@ behaviour with motion over time, hold, jog, homing, offsets and alarms.
   --control PORT  JSON lines, one request per line: {"alarm":1},
                   {"error_on":"X5"}, {"mute":true} (obey but answer nothing,
                   until false), {"restart":true} (as after a power cut),
-                  {"disconnect":true}, {"get":"state"} (also mpos, received,
+                  {"disconnect":true}, {"speed":10}, {"get":"state"} (also mpos, received,
                   spindle, wco, overflows, discarded (text a reset threw
                   away), ov (override percentages) and
-                  realtime (real-time bytes received, without "?")
+                  realtime (real-time bytes received, without "?") and
+                  marks (the same with the number of lines received before)
   --home-sign X,Y,Z  direction of the homing switch per axis, 1 or -1
                   (default -1,-1,-1); travel runs from 0 towards it
   A port of 0 picks a free one; the "listening on" lines give the real port.
@@ -143,6 +144,8 @@ class Machine:
                 self.model.error_on = request["error_on"]
             elif "mute" in request:
                 self.muted = bool(request["mute"])
+            elif "speed" in request:
+                self.speed = float(request["speed"])
             elif "restart" in request:
                 self.send(self.model.restart())
             elif "disconnect" in request:
@@ -158,7 +161,7 @@ class Machine:
                     return {name: list(self.realtime)}
                 if name == "wco":
                     return {name: self.model.wco()}
-                if name in ("state", "mpos", "received", "discarded", "spindle"):
+                if name in ("state", "mpos", "received", "discarded", "spindle", "marks"):
                     return {name: getattr(self.model, name)}
                 return {"error": "unknown request"}
             return {"ok": True}

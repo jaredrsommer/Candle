@@ -763,6 +763,7 @@ class Server(unittest.TestCase):
         line()      # ok for the empty line
         self.assertEqual(control({"get": "ov"}), {"ov": {"f": 100, "r": 50, "s": 100}})
         self.assertEqual(control({"get": "realtime"}), {"realtime": [0x96]})
+        self.assertEqual(control({"get": "marks"}), {"marks": [[0x96, 0]]})
 
     def test_bad_options_are_refused(self):
         for options in (["--model", "--set", "999=1"], ["--model", "--set", "32"],

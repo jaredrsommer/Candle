@@ -5,6 +5,7 @@
 #include "../frmmain.h"
 #include "../ui_frmmain.h"
 #include "../connections/connection.h"
+#include "../shopview/shopcontroller.h"
 
 #include <QAbstractButton>
 #include <QAction>
@@ -327,6 +328,44 @@ QJsonObject AutomationTools::programSummaryObject() const
     return program;
 }
 
+QJsonObject AutomationTools::shopStateObject() const
+{
+    static const QMap<int, QString> screens {
+        { ShopState::Disconnected, "Disconnected" }, { ShopState::Locked, "Locked" },
+        { ShopState::Ready, "Ready" }, { ShopState::Homing, "Homing" },
+        { ShopState::Jogging, "Jogging" }, { ShopState::Cutting, "Cutting" },
+        { ShopState::Pausing, "Pausing" }, { ShopState::Paused, "Paused" },
+        { ShopState::ChangingTool, "ChangingTool" }, { ShopState::Stopping, "Stopping" },
+        { ShopState::Stopped, "Stopped" }, { ShopState::Alarm, "Alarm" },
+        { ShopState::RunningFromSd, "RunningFromSd" }
+    };
+    const ShopState s = m_main->m_shop->state();
+
+    QJsonObject work, machine;
+    work["x"] = s.work.x(); work["y"] = s.work.y(); work["z"] = s.work.z();
+    machine["x"] = s.machine.x(); machine["y"] = s.machine.y(); machine["z"] = s.machine.z();
+
+    QJsonObject state;
+    state["active"] = m_main->m_shop->isActive();
+    state["screen"] = screens.value(s.screen);
+    state["work"] = work;
+    state["machine"] = machine;
+    state["homed"] = s.homed;
+    state["unlocked"] = s.unlocked;
+    state["hasProgram"] = s.hasProgram;
+    state["file"] = s.file;
+    state["coordinateSystem"] = s.coordinateSystem;
+    state["notice"] = s.notice;
+    state["alarm"] = s.alarm;
+    state["line"] = s.line;
+    state["lines"] = s.lines;
+    state["elapsed"] = s.elapsed.toString("hh:mm:ss");
+    state["remaining"] = s.remaining.toString("hh:mm:ss");
+    state["feedOverride"] = s.feedOverride;
+    state["spindleOverride"] = s.spindleOverride;
+    return state;
+}
+
 // ---------------------------------------------------------------------------
 // Tool list
 // ---------------------------------------------------------------------------
@@ -588,6 +627,23 @@ QJsonArray AutomationTools::toolList() const
         tools.append(toolDesc("screenshot",
             "PNG screenshot returned as image content (visualizer included) and saved to a file.", props));
     }
+    {
+        QJsonObject props;
+        tools.append(toolDesc("shop_state",
+            "What the shop view shows: screen, positions, homed, alarm, notice, progress.", props));
+    }
+    {
+        QJsonObject props;
+        QJsonObject action;
+        action["type"] = "string";
+        action["enum"] = QJsonArray() << "activate" << "deactivate" << "home" << "unlock" << "start"
+            << "pause" << "resume" << "stop";
+        props["action"] = action;
+        tools.append(toolDesc("shop_action",
+            QString::fromLatin1("Press a button of the shop view. As there, an action that does not fit "
+            "the current screen does nothing: see shop_state.") + QLatin1String(motionWarning), props,
+            QStringList() << "action"));
+    }
 
     return tools;
 }
@@ -607,7 +663,7 @@ static QString jsonCompact(const QJsonValue &value)
 void AutomationTools::call(const QString &tool, const QJsonObject &args, ResultCallback done)
 {
     static const QStringList motionTools = {
-        "gcode_send", "jog", "motion_control", "job_control", "ui_mouse"
+        "gcode_send", "jog", "motion_control", "job_control", "ui_mouse", "shop_action"
     };
     static const QStringList safeWidgets = {
         "cmdTop", "cmdFront", "cmdLeft", "cmdIsometric", "cmdFit", "cmdPerspective", "cmdClearConsole"
@@ -616,7 +672,7 @@ void AutomationTools::call(const QString &tool, const QJsonObject &args, ResultC
 
     if (motionTools.contains(tool) && !m_allowMotion) {
         done(textContent("Motion tools are locked. Restart Candle with --mcp-allow-motion "
-            "to enable gcode_send/jog/motion_control/job_control/ui_mouse."), true);
+            "to enable gcode_send/jog/motion_control/job_control/ui_mouse/shop_action."), true);
         return;
     }
 
@@ -854,6 +910,36 @@ void AutomationTools::call(const QString &tool, const QJsonObject &args, ResultC
         button->click();
         done(textContent(QString("%1 command %2.").arg(action,
             action == "start" ? "transfer started" : "sent")), false);
+        return;
+    }
+
+    if (tool == "shop_state") {
+        done(textContent(jsonCompact(shopStateObject())), false);
+        return;
+    }
+
+    if (tool == "shop_action") {
+        static const QMap<QString, void (ShopController::*)()> actions {
+            { "home", &ShopController::home }, { "unlock", &ShopController::unlock },
+            { "start", &ShopController::start }, { "pause", &ShopController::pause },
+            { "resume", &ShopController::resume }, { "stop", &ShopController::stop }
+        };
+        ShopController *shop = m_main->m_shop;
+        QString action = args.value("action").toString();
+
+        if (action == "activate" || action == "deactivate") {
+            shop->setActive(action == "activate");
+        } else if (!actions.contains(action)) {
+            done(textContent("Unknown action (use activate/deactivate/home/unlock/start/pause/resume/stop)."),
+                true);
+            return;
+        } else if (!shop->isActive()) {
+            done(textContent("The shop view is not active."), true);
+            return;
+        } else {
+            (shop->*actions.value(action))();
+        }
+        done(textContent(jsonCompact(shopStateObject())), false);
         return;
     }
 

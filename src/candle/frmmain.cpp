@@ -44,6 +44,7 @@
 #include "connections/serialportconnection.h"
 #include "connections/telnetconnection.h"
 #include "connections/websocketconnection.h"
+#include "shopview/shopcontroller.h"
 
 frmMain::frmMain(QWidget *parent) : QMainWindow(parent), ui(new Ui::frmMain)
 {
@@ -59,6 +60,7 @@ frmMain::frmMain(QWidget *parent) : QMainWindow(parent), ui(new Ui::frmMain)
 
     initVariables();
 
+    m_shop = new ShopController(this);
     m_settings = new frmSettings(this);
     m_about = new frmAbout(this);
     ui->setupUi(this);
@@ -1937,6 +1939,8 @@ void frmMain::on_sliProgram_valueChanged(int value)
 
 void frmMain::onConnectionDataReceived(QString data)
 {
+    m_shop->rawLine(data);
+
     // Filter prereset responses
     if (m_reseting) {
         if (!dataIsReset(data)) return;
@@ -2003,8 +2007,9 @@ void frmMain::onConnectionDataReceived(QString data)
             }
 
             // Test for job complete
-            if ((m_senderState == SenderStopping) &&
-                    ((state == DeviceIdle && m_deviceState == DeviceRun) || state == DeviceCheck))
+            if ((m_senderState == SenderStopping) && !m_shop->holdsSending() &&
+                    ((state == DeviceIdle && (m_deviceState == DeviceRun || m_shop->isAtRest()))
+                        || state == DeviceCheck))
             {
                 completeTransfer();
             }
@@ -2557,10 +2562,13 @@ void frmMain::onConnectionDataReceived(QString data)
                     }
 
                     // Check transfer complete (last row always blank, last command row = rowcount - 2)
-                    if ((m_fileProcessedCommandIndex == m_currentModel->rowCount() - 2) ||
+                    if (m_shop->jobEnded())
+                    {
+                        // Stopped while the message box was open
+                    } else if ((m_fileProcessedCommandIndex == m_currentModel->rowCount() - 2) ||
                         uncomment.contains(QRegExp("(M0*2|M30)(?!\\d)")))
                     {
-                        if (m_deviceState == DeviceRun) {
+                        if (m_deviceState == DeviceRun || m_shop->waitsForIdle()) {
                             setSenderState(SenderStopping);
                         } else {
                             completeTransfer();
@@ -2585,7 +2593,7 @@ void frmMain::onConnectionDataReceived(QString data)
                             tr("Change tool and press 'Pause' button to continue job"));
                     }
 
-                    if (m_settings->toolChangeUseCommands()) {
+                    if (m_settings->toolChangeUseCommands() && !m_shop->jobEnded()) {
                         if (m_settings->toolChangeUseCommandsConfirm()) {
                             QMessageBox box(this);
                             box.setIcon(QMessageBox::Information);
@@ -2595,7 +2603,7 @@ void frmMain::onConnectionDataReceived(QString data)
                             box.setCheckBox(new QCheckBox(tr("Don't show again")));
                             int res = box.exec();
                             if (box.checkBox()->isChecked()) m_settings->setToolChangeUseCommandsConfirm(false);
-                            if (res == QMessageBox::Yes) {
+                            if (res == QMessageBox::Yes && !m_shop->jobEnded()) {
                                 sendCommands(m_settings->toolChangeCommands());
                             }
                         } else {
@@ -2603,7 +2611,7 @@ void frmMain::onConnectionDataReceived(QString data)
                         }
                     }
 
-                    setSenderState(SenderChangingTool);
+                    if (!m_shop->jobEnded()) setSenderState(SenderChangingTool);
                     updateControlsState();
                 }
                 if ((m_senderState == SenderChangingTool) && !m_settings->toolChangePause()
@@ -2707,6 +2715,8 @@ void frmMain::onConnectionErrorOccurred(QString error)
 
 void frmMain::onConnectionConnected()
 {
+    m_shop->connectionChanged();
+
     ui->txtStatus->setText(tr("Port opened"));
     ui->txtStatus->setStyleSheet(QString("background-color: palette(button); color: palette(text);"));
 
@@ -2744,6 +2754,8 @@ void frmMain::onConnectionConnected()
 
 void frmMain::onConnectionDisconnected()
 {
+    m_shop->connectionChanged();
+
     updateControlsState();
 }
 
@@ -2753,7 +2765,8 @@ void frmMain::onTimerConnection()
     {
         m_currentConnection->connect();
     }
-    else if (!m_homing/* && !m_reseting*/ && !ui->cmdHold->isChecked() && m_queue.length() == 0)
+    else if (!m_homing/* && !m_reseting*/ && !ui->cmdHold->isChecked() && m_queue.length() == 0
+        && !m_shop->stopping())
     {
         if (m_updateSpindleSpeed) {
             m_updateSpindleSpeed = false;
@@ -4534,6 +4547,7 @@ void frmMain::loadPlugins()
 
 void frmMain::grblReset()
 {
+    m_shop->resetSent();
     m_currentConnection->send("\x18");
 
     setSenderState(SenderStopped);
@@ -4571,7 +4585,7 @@ frmMain::SendCommandResult frmMain::sendCommand(QString command, int tableIndex,
     // -2 - utility commands
     // -3 - utility commands
 
-    if (!m_currentConnection || !m_currentConnection->isConnected() || !m_resetCompleted)
+    if (!m_currentConnection || !m_currentConnection->isConnected() || !m_resetCompleted || m_shop->stopping())
         return SendDone;
 
     // Check command
@@ -4648,7 +4662,7 @@ void frmMain::sendCommands(QString commands, int tableIndex)
 }
 
 void frmMain::sendNextFileCommands() {
-    if (m_queue.length() > 0) return;
+    if (m_queue.length() > 0 || m_shop->holdsSending()) return;
 
     auto command = m_currentModel->commandAt(m_fileCommandIndex);
     static QRegExp M230("(M0*2|M30|M0*6)(?!\\d)");
@@ -6285,6 +6299,11 @@ void frmMain::jogContinuous()
 
     if ((ui->cboJogStep->currentText().toDouble() == 0) && !block) {
 
+        if (m_shop->jogStopped(m_jogVector)) {
+            v = QVector4D();
+            return;
+        }
+
         if (m_jogVector != v) {
             // Store jog vector before block
             QVector4D j = m_jogVector;
@@ -6301,6 +6320,12 @@ void frmMain::jogContinuous()
                     qApp->processEvents();
 
                 block = false;
+
+                // Stopped meanwhile: do not start the next jog
+                if (m_shop->jogStopped()) {
+                    v = QVector4D();
+                    return;
+                }
             }
 
             // Bounds

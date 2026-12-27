@@ -465,6 +465,14 @@ class Candle:
         """machine_state: connection, device, sender, positions, program."""
         return json.loads(self.tool("machine_state"))
 
+    def shop(self, action):
+        """Call the shop view's controller: activate, home, start, stop, ..."""
+        self.tool("shop_action", action=action)
+
+    def shop_state(self):
+        """What the shop view shows: screen, homed, alarm, notice, ..."""
+        return json.loads(self.tool("shop_state"))
+
     def sim(self, cmd):
         """Send one request to the simulator's control port."""
         sock, replies = self._control

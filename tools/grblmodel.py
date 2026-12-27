@@ -99,6 +99,7 @@ class GrblModel:
         self.mpos = [0.0, 0.0, 0.0]
         self.received = []
         self.discarded = []  # text a reset threw away before it was a line
+        self.marks = []      # [real-time byte, lines received before it]
         self._partial = bytearray()
         self.error_on = None
         self._coords = [[0.0, 0.0, 0.0] for _ in range(6)]
@@ -282,6 +283,8 @@ class GrblModel:
     # --- real-time commands -----------------------------------------------
 
     def _realtime(self, b):
+        if b != ord("?"):
+            self.marks.append([b, len(self.received)])
         if b == 0x18:
             self._soft_reset()
         elif self._critical:
