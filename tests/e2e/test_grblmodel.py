@@ -10,6 +10,7 @@ import os
 import socket
 import subprocess
 import sys
+import time
 import unittest
 
 TOOLS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "tools")
@@ -764,6 +765,7 @@ class Server(unittest.TestCase):
         self.assertEqual(control({"get": "ov"}), {"ov": {"f": 100, "r": 50, "s": 100}})
         self.assertEqual(control({"get": "realtime"}), {"realtime": [0x96]})
         self.assertEqual(control({"get": "marks"}), {"marks": [[0x96, 0]]})
+        self.assertEqual(control({"get": "reported"}), {"reported": "Alarm"})
 
     def test_bad_options_are_refused(self):
         for options in (["--model", "--set", "999=1"], ["--model", "--set", "32"],
@@ -806,6 +808,18 @@ class Driver(unittest.TestCase):
             machine.receive(b"!" + b"G" * 129 + b"?")
         self.assertEqual(machine.overflows, 1)
         self.assertIn(b"Bf:15,0|", machine.client.getvalue())
+
+    def test_lag_delays_answers_but_not_the_machine(self):
+        machine = Machine(1)
+        machine.client = io.BytesIO()
+        machine.control({"lag": 0.05})
+        with contextlib.redirect_stdout(io.StringIO()):
+            machine.receive(b"$X\n")
+            self.assertEqual(machine.model.state, "Idle")
+            self.assertEqual(machine.client.getvalue(), b"")
+            time.sleep(0.06)
+            machine.advance()
+        self.assertTrue(machine.client.getvalue().endswith(b"ok\r\n"))
 
     def test_the_model_is_only_imported_when_used(self):
         code = "import sys, firmwaresim; sys.exit('grblmodel' in sys.modules)"

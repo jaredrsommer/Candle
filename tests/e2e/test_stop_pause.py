@@ -222,6 +222,17 @@ class Stop(ShopTest):
         self.assertStoppedCleanly(candle, since)
         self.assertGreater(time.monotonic() - pressed, 2)
 
+    def test_with_answers_still_on_their_way(self):
+        lines = ["G21 G90", "G0 Z5", "G0 X0 Y0", "M3 S1001 (on)", "G1 Z-1 F600"]
+        lines += [f"G1 X{x / 10} F900 (a comment to fill the buffer)" for x in range(1, 300)]
+        candle = self.candle(job=self.job(*lines), speed=REAL)
+        candle.sim({"lag": 0.4})
+        candle.shop("start")
+        self.cutting(candle, 1)
+        since = len(self.marks(candle))
+        candle.shop("stop")
+        self.assertStoppedCleanly(candle, since)
+
     def test_commands_during_a_stop(self):
         candle = self.candle(job=self.rapid(), speed=REAL)
         candle.shop("start")
@@ -587,6 +598,44 @@ class Pause(ShopTest):
                 candle.wait(candle.message_boxes, 5, "the job to finish")
             self.assertPos(self.wpos(candle)[:1], (10,))
 
+    def test_nothing_is_sent_for_answers_still_on_their_way(self):
+        lines = ["G21 G90", "G0 Z5", "G0 X0 Y0", "G1 Z-1 F600"]
+        lines += [f"G1 X{x / 10} F900 (a comment to fill the buffer)" for x in range(1, 300)]
+        job = self.job(*lines)
+        candle = self.candle(job=job, speed=REAL)
+        candle.sim({"lag": 0.4})
+        candle.shop("start")
+        self.cutting(candle, 1)
+        since = len(self.marks(candle))
+        candle.shop("pause")
+        self.screen(candle, "Paused")
+        time.sleep(0.5)
+        (byte, count), = self.marks(candle)[since:]
+        self.assertEqual(byte, HOLD)
+        late = [line for line in candle.received()[count:] if line in lines]
+        self.assertEqual(late, [])
+        candle.sim({"lag": 0})
+        self.finish(candle, job)
+
+    def test_held_when_the_last_move_is_over_already(self):
+        # Candle learns of the end only after it has sent the hold
+        job = self.job("G21 G90", "G1 X10 F600")
+        candle = self.candle(job=job, speed=REAL)
+        candle.sim({"lag": 0.6})
+        candle.shop("start")
+        candle.wait(lambda: candle.sim({"get": "reported"})["reported"] == "Run", 30, "the move")
+        candle.wait(lambda: candle.sim({"get": "reported"})["reported"] == "Idle", what="rest")
+        candle.shop("pause")
+        self.assertEqual(candle.shop_state()["screen"], "Pausing")
+        self.screen(candle, "Paused")
+        self.assertEqual(candle.message_boxes(), [])
+        self.finish(candle, job)
+
+    def test_a_job_without_moves_ends(self):
+        candle = self.candle(job=self.job("G21 G90 (nothing else)"))
+        candle.shop("start")
+        candle.wait(candle.message_boxes, 5, "the job to finish")
+
     def test_a_short_job_is_not_done_before_the_machine_is(self):
         # every line is answered before Candle hears of the first move
         job = self.job("G21 G90", "G1 X30 F400")
@@ -778,6 +827,7 @@ class Disconnects(ShopTest):
         """The job is over and nothing of it is sent on the new connection."""
         self.screen(candle, "Disconnected")
         self.assertFalse(candle.shop_state()["homed"])
+        self.assertEqual(candle.state()["sender"], "Stopped")
         count = len(candle.received())
         resets = self.bytes(candle).count(RESET)
         candle.wait(lambda: candle.state()["connected"], 15, "the connection")

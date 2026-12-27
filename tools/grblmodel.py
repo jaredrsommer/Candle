@@ -100,6 +100,7 @@ class GrblModel:
         self.received = []
         self.discarded = []  # text a reset threw away before it was a line
         self.marks = []      # [real-time byte, lines received before it]
+        self.reported = None  # the state in the last status report
         self._partial = bytearray()
         self.error_on = None
         self._coords = [[0.0, 0.0, 0.0] for _ in range(6)]
@@ -329,6 +330,7 @@ class GrblModel:
             self._out.append(MSG_UNLOCK)
 
     def _report(self):
+        self.reported = self.state
         accessories = ("S" if self._spindle_mode == 3 else "C") if self.spindle else ""
         accessories += ("F" if 8 in self._coolant else "") + ("M" if 7 in self._coolant else "")
         self._out.append(
