@@ -155,6 +155,10 @@ its current height and 5 mm above work zero, but never above 1 mm below the top 
 It is disabled until homed, because a safe height isn't known. The zero, jog and go-to buttons work only
 when the machine is idle and no job is running.
 
+**Roughing and finishing as separate files** is how the owner works, because tool changes inside one file
+haven't worked for them in Candle. So after a job ends, X, Y and Z zero stay as they were, the next file
+opens without resetting anything, and only Z is zeroed again after the bit change.
+
 ## Look
 
 Colors, sizes and layout follow screen A. Dark slate background; X red, Y green, Z blue, matching the
