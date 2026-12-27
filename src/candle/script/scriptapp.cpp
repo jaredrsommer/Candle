@@ -127,7 +127,7 @@ QString ScriptApp::profileName()
 QString ScriptApp::dataLocation()
 {
     if (Portable::active())
-        return qApp->applicationDirPath() + "/settings";
+        return Portable::settingsDir();
 
     return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
 }

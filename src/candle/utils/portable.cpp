@@ -7,22 +7,30 @@
 
 namespace
 {
-    bool s_active = false;
+    QString s_settingsDir;
 }
 
 bool Portable::apply(const QString &appDir)
 {
-    s_active = QFile::exists(appDir + "/portable.ini");
+    s_settingsDir = QFile::exists(appDir + "/portable.ini") ? appDir + "/settings" : QString();
 
-    if (s_active) {
+    if (active()) {
         QSettings::setDefaultFormat(QSettings::IniFormat);
-        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, appDir + "/settings");
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, s_settingsDir);
+        // QSettings also reads the system-wide files (C:\ProgramData on Windows),
+        // which other users of the PC can write
+        QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, s_settingsDir + "/system");
     }
 
-    return s_active;
+    return active();
 }
 
 bool Portable::active()
 {
-    return s_active;
+    return !s_settingsDir.isEmpty();
+}
+
+QString Portable::settingsDir()
+{
+    return s_settingsDir;
 }

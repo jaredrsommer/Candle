@@ -127,7 +127,7 @@ QString frmHelp::prepareHelpFiles()
 {
     auto baseDir = qApp->applicationDirPath() + "/help";
     auto dataDir = (Portable::active()
-        ? qApp->applicationDirPath() + "/settings"
+        ? Portable::settingsDir()
         : QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)) + "/help";
     auto baseCollectionFile = baseDir + "/candle.qhc";
     auto dataCollectionFile = dataDir + "/candle.qhc";

@@ -18,6 +18,7 @@ private slots:
         QTemporaryDir d;
         QVERIFY(!Portable::apply(d.path()));
         QVERIFY(!Portable::active());
+        QCOMPARE(Portable::settingsDir(), QString());
         QCOMPARE(QSettings::defaultFormat(), QSettings::NativeFormat);
     }
 
@@ -30,6 +31,7 @@ private slots:
 
         QVERIFY(Portable::apply(d.path()));
         QVERIFY(Portable::active());
+        QCOMPARE(Portable::settingsDir(), d.path() + "/settings");
 
         QCoreApplication::setOrganizationName("Candle");
         QCoreApplication::setApplicationName("Candle");
@@ -38,6 +40,47 @@ private slots:
         s.sync();
         QVERIFY(s.fileName().startsWith(d.path() + "/settings/"));
         QVERIFY(QFile::exists(s.fileName()));
+    }
+
+    // Other users of the PC can write the system-wide files, so nothing from
+    // outside the folder may show up in a portable copy
+    void portableCopyReadsNothingFromOutsideItsFolder()
+    {
+        QTemporaryDir outside;
+        QTemporaryDir plain;
+        QTemporaryDir portable;
+        QFile f(portable.path() + "/portable.ini");
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.close();
+
+        // Stand-ins for the places this PC's other programs and users write to
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, outside.path() + "/user");
+        QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, outside.path() + "/system");
+        const QStringList planted = { "user/Candle/Candle.ini", "user/Candle.ini",
+                                      "system/Candle/Candle.ini", "system/Candle.ini" };
+        for (const QString &file : planted) {
+            QSettings s(outside.path() + "/" + file, QSettings::IniFormat);
+            s.setValue("planted/" + QString(file).replace('/', '_'), 1);
+            s.sync();
+            QCOMPARE(s.status(), QSettings::NoError);
+        }
+
+        QCoreApplication::setOrganizationName("Candle");
+        QCoreApplication::setApplicationName("Candle");
+
+        QVERIFY(!Portable::apply(plain.path()));
+        {
+            QSettings s(QSettings::IniFormat, QSettings::UserScope, "Candle", "Candle");
+            QCOMPARE(s.allKeys().size(), planted.size());
+        }
+
+        QVERIFY(Portable::apply(portable.path()));
+        QSettings s;
+        QCOMPARE(s.allKeys(), QStringList());
+
+        // settingsDir() follows the last apply()
+        QVERIFY(!Portable::apply(plain.path()));
+        QCOMPARE(Portable::settingsDir(), QString());
     }
 };
 
