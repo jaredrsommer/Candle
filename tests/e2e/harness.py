@@ -352,7 +352,7 @@ class Candle:
         self._sim = self._spawn("sim", [
             sys.executable, "-u", SIMULATOR, "--model", "--speed", "10",
             "--port", "0", "--control", "0",
-            "--home-sign", ",".join(map(str, self.home_sign)), *self.sim_args])
+            "--home-sign=" + ",".join(map(str, self.home_sign)), *self.sim_args])
 
         def ports():
             found = {}
@@ -478,9 +478,9 @@ class Candle:
         """machine_state: connection, device, sender, positions, program."""
         return json.loads(self.tool("machine_state"))
 
-    def shop(self, action):
+    def shop(self, action, **arguments):
         """Call the shop view's controller: activate, home, start, stop, ..."""
-        self.tool("shop_action", action=action)
+        self.tool("shop_action", action=action, **arguments)
 
     def shop_state(self):
         """What the shop view shows: screen, homed, alarm, notice, ..."""

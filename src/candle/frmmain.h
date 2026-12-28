@@ -572,6 +572,7 @@ private:
     QVector<LineSegment> subdivideSegment(LineSegment &segment);
     void jogStep();
     void jogContinuous();
+    double holdJogDistance(const QVector4D &j);     // mm
     double toMetric(double value);
     double toInches(double value);
     bool compareCoordinates(double x, double y, double z);

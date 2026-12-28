@@ -6313,6 +6313,32 @@ void frmMain::jogStep()
     }
 }
 
+double frmMain::holdJogDistance(const QVector4D &j)
+{
+    // Bounds
+    QVector3D b = m_settings->machineBounds();
+    // Current machine coords
+    // TODO: get from boxes
+    QVector3D m(toMetric(m_storedVars.Mx()), toMetric(m_storedVars.My()), toMetric(m_storedVars.Mz()));
+    // Distance to bounds
+    QVector3D t;
+    // Minimum distance to bounds
+    double d = 0;
+    if (m_settings->softLimitsEnabled()) {
+        t = QVector3D(j.x() * b.x() < 0 ? 0 - m.x() : b.x() - m.x(),
+                      j.y() * b.y() < 0 ? 0 - m.y() : b.y() - m.y(),
+                      j.z() * b.z() < 0 ? 0 - m.z() : b.z() - m.z());
+        for (int i = 0; i < 3; i++) if ((j[i] && (qAbs(t[i]) < d)) || (j[i] && !d)) d = qAbs(t[i]);
+        // Coords not aligned, add some bounds offset
+        double homingOffset = m_settings->deviceSettings().value(27, 1.0);
+        d -= (m_settings->units() ? toMetric(0.0005) : 0.005) + homingOffset;
+    } else {
+        for (int i = 0; i < 3; i++) if (j[i] && (qAbs(b[i]) > d)) d = qAbs(b[i]);
+    }
+
+    return d;
+}
+
 void frmMain::jogContinuous()
 {
     static bool block = false;
@@ -6348,26 +6374,7 @@ void frmMain::jogContinuous()
                 if (switches != m_shop->switches()) return;
             }
 
-            // Bounds
-            QVector3D b = m_settings->machineBounds();
-            // Current machine coords
-            // TODO: get from boxes
-            QVector3D m(toMetric(m_storedVars.Mx()), toMetric(m_storedVars.My()), toMetric(m_storedVars.Mz()));
-            // Distance to bounds
-            QVector3D t;
-            // Minimum distance to bounds
-            double d = 0;
-            if (m_settings->softLimitsEnabled()) {
-                t = QVector3D(j.x() * b.x() < 0 ? 0 - m.x() : b.x() - m.x(),
-                              j.y() * b.y() < 0 ? 0 - m.y() : b.y() - m.y(),
-                              j.z() * b.z() < 0 ? 0 - m.z() : b.z() - m.z());
-                for (int i = 0; i < 3; i++) if ((j[i] && (qAbs(t[i]) < d)) || (j[i] && !d)) d = qAbs(t[i]);
-                // Coords not aligned, add some bounds offset
-                double homingOffset = m_settings->deviceSettings().value(27, 1.0);
-                d -= (m_settings->units() ? toMetric(0.0005) : 0.005) + homingOffset;
-            } else {
-                for (int i = 0; i < 3; i++) if (j[i] && (qAbs(b[i]) > d)) d = qAbs(b[i]);
-            }
+            double d = holdJogDistance(j);
 
             // Jog vector
             QVector4D vec = j * toInches(d);
@@ -6595,6 +6602,7 @@ void frmMain::processSettingsResponse(QString response)
     }
 
     m_settings->setDeviceSettings(set);
+    m_shop->settingsReceived();
 }
 
 bool frmMain::actionLessThan(const QAction *a1, const QAction *a2)

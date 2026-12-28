@@ -28,6 +28,19 @@ const int SETTLETIME = 3000;        // and gets no answer if it takes longer tha
 // timer without a key event, and none is held any more
 const int QUIETTICKS = 25;
 
+const double JOGSPEEDS[] = { 100, 500, 1500 };      // mm/min
+const double ZSPEED = 400;
+const double RAISE = 10;            // mm
+const double SAFEHEIGHT = 5;        // mm above work zero
+const double SMALLEST = 0.001;      // mm, what is sent
+
+// Step jogs under way at a time: one that runs and one that waits for it. With a report
+// every 40 ms that is enough for fast clicking, and after the last click at most
+// two steps are still to come
+const int MAXJOGS = 2;
+
+const int CLOSETIME = 1000;         // for a jog to end when Candle is closed
+
 const qint64 LONGAGO = -1000000;
 
 // Whether the machine may move because of a line. Candle itself sends spindle
@@ -45,6 +58,19 @@ QString words(const QString &command)
     return GcodePreprocessorUtils::removeComment(command).toUpper().remove(' ').remove('\t');
 }
 
+// Whether a line, from words(), may take the machine to another place. Jogs are not
+// meant here. A dwell does not, nor does setting a zero
+bool mayTravel(const QString &words)
+{
+    static const QRegularExpression still("^(G4P[\\d.]+|G10L20P\\d[XYZ\\d.]+)$");
+    return !words.startsWith('$') && mayMove(words) && !still.match(words).hasMatch();
+}
+
+QString number(double mm)
+{
+    return QString::number(qRound64(mm / SMALLEST) * SMALLEST, 'g', 10);
+}
+
 // The coordinate system a line selects, or nothing
 QString systemOf(const QString &words)
 {
@@ -60,6 +86,16 @@ bool startsSpindle(const QString &words)
 
 }
 
+void ShopController::readVector(const QString &line, const QString &name, QVector3D &value) const
+{
+    const int start = line.indexOf(name);
+    if (start < 0) return;
+
+    static const QRegularExpression separator("[,|>]");
+    const QStringList parts = line.mid(start + name.length(), 60).split(separator);
+    for (int i = 0; i < 3 && i < parts.count(); i++) value[i] = m_main->toMetric(parts.at(i).toDouble());
+}
+
 ShopController::ShopController(frmMain *mainWindow) :
     QObject(mainWindow),
     m_main(mainWindow),
@@ -73,7 +109,11 @@ ShopController::ShopController(frmMain *mainWindow) :
     connect(m_main, &frmMain::senderStateChanged, this, &ShopController::onSenderStateChanged);
     connect(m_main, &frmMain::statusReceived, this, &ShopController::notify);
     // A key that is held repeats in another window meanwhile
-    connect(qApp, &QGuiApplication::focusWindowChanged, this, [=]() { m_quietTicks = 0; });
+    connect(qApp, &QGuiApplication::focusWindowChanged, this, [=](QWindow *window) {
+        m_quietTicks = 0;
+        // The release may go to the other window
+        if (window != m_main->windowHandle()) jogEnd();
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -132,7 +172,7 @@ void ShopController::start()
 {
     if (!m_active || !state().hasProgram || !isSettled()) return;
     if (screen() != ShopState::Ready && screen() != ShopState::Stopped) return;
-    if (m_deviceState != frmMain::DeviceIdle || !m_restoreSystem.isEmpty()) return;
+    if (m_deviceState != frmMain::DeviceIdle || !m_restoreSystem.isEmpty() || !isJogOver()) return;
 
     m_main->on_cmdFileSend_clicked();
     notify();
@@ -202,6 +242,89 @@ void ShopController::stop()
     notify();
 }
 
+void ShopController::jogStart(QVector3D direction)
+{
+    if (!m_active) return;
+
+    // Another direction: the old one ends now, whatever becomes of the new one
+    jogEnd();
+
+    for (int i = 0; i < 3; i++) direction[i] = direction[i] > 0 ? 1 : direction[i] < 0 ? -1 : 0;
+    if (!direction.isNull() && isReadyToMove()) {
+        m_jogDirection = direction;
+        m_jogStep = m_step;
+        m_jogFeed = JOGSPEEDS[m_jogSpeed];
+        m_jogWaiting = true;
+        startJog();
+    }
+    notify();
+}
+
+void ShopController::jogEnd()
+{
+    // The classic view ends its own jogs
+    if (!m_active) return;
+
+    const bool holding = m_holding;
+    dropJog();
+    removeQueuedJogs();
+    if (holding) endJog();
+}
+
+void ShopController::setStep(double mm)
+{
+    if (!(mm >= 0) || qIsInf(mm)) return;
+
+    m_step = mm;
+    notify();
+}
+
+void ShopController::setJogSpeed(int index)
+{
+    if (index < 0 || index > 2) return;
+
+    m_jogSpeed = index;
+    notify();
+}
+
+void ShopController::zero(QString axes)
+{
+    static const QRegularExpression valid("^[XYZ]0( [XYZ]0)*$");
+
+    if (!m_active || !isFree() || !valid.match(axes).hasMatch()) return;
+    // Another coordinate system is being selected
+    foreach (const CommandAttributes &ca, m_main->m_commands)
+        if (!systemOf(words(ca.command)).isEmpty()) return;
+
+    m_main->sendCommand(QString("G10 L20 P%1 %2").arg(m_coordinateSystem.mid(1).toInt() - 53).arg(axes),
+        -1, m_main->m_settings->showUICommands());
+    notify();
+}
+
+void ShopController::goToXY0()
+{
+    if (!m_active || !isFree() || !isZeroKnown() || !isZeroInReach()) return;
+
+    // Never down, and never into the end of travel
+    m_safeHeight = qMax<double>(m_position.z(),
+        qMin<double>(m_workOffset.z() + SAFEHEIGHT, m_limits.max().z() - MachineLimits::CLEARANCE));
+    m_goingToZero = true;
+    if (m_safeHeight - m_position.z() >= SMALLEST)
+        sendJog("G90G53Z" + number(m_safeHeight), QVector3D(0, 0, 1), ZSPEED);
+    else
+        continueToZero();
+    notify();
+}
+
+void ShopController::raiseZ()
+{
+    if (!m_active || !isFree() || !m_limits.ready()) return;
+
+    const double distance = m_limits.jogDistance(2, 1, m_position.z(), RAISE);
+    if (distance >= SMALLEST) sendJog("G91Z" + number(distance), QVector3D(0, 0, 1), ZSPEED);
+    notify();
+}
+
 // ---------------------------------------------------------------------------
 // Hooks
 // ---------------------------------------------------------------------------
@@ -261,6 +384,10 @@ void ShopController::connectionChanged()
     m_alarm = 0;
     m_alarmNeedsReset = false;
 
+    // The machine may go on with it by itself. It is ended as soon as it can be reached
+    if (!isConnected() && m_active)
+        m_jogLost = m_jogLost || m_deviceState == frmMain::DeviceJog || m_jogAnswered || isJogPending();
+
     // Opening the port resets most controllers, so after a lost connection the
     // coordinate system has to be restored as after a reset
     forgetPosition();
@@ -274,6 +401,19 @@ void ShopController::connectionChanged()
 
     // What was under way cannot go on over a new connection
     if (m_active) endJob();
+    if (isConnected() && m_jogLost) {
+        m_jogLost = false;
+        m_jogEnding = true;
+        m_timer.start();
+        m_main->m_currentConnection->send("\x85");
+    }
+    notify();
+}
+
+void ShopController::settingsReceived()
+{
+    const QMap<int, float> &settings = m_main->m_settings->deviceSettings();
+    m_limits.setTravel(QVector3D(settings.value(130), settings.value(131), settings.value(132)));
     notify();
 }
 
@@ -331,6 +471,8 @@ void ShopController::runtimeCommandSent(const QString &command)
     m_rawLines = true;
     m_spindle = SpindleUnknown;
     m_moveAnswered = true;
+    m_placeChanged = true;
+    m_systemAnswered = true;
     m_idleReports = 0;
 
     // Chosen by somebody else: that one stays
@@ -351,6 +493,13 @@ bool ShopController::eventFilter(QObject *obj, QEvent *event)
         if (m_keysHeld && event->type() == QEvent::KeyPress
                 && static_cast<QKeyEvent*>(event)->key() == Qt::Key_Space
                 && jogButtons().contains(qobject_cast<QAbstractButton*>(obj))) return true;
+    }
+
+    // Nobody can let go of a button that is not there any more
+    if (obj == m_main) {
+        if (event->type() == QEvent::Hide
+                || (event->type() == QEvent::WindowStateChange && m_main->isMinimized())) jogEnd();
+        else if (event->type() == QEvent::Close && m_active) endJogBeforeClosing();
     }
 
     // A script that was running at a stop is over when its engine is idle. The
@@ -381,6 +530,11 @@ void ShopController::statusLine(const QString &line)
     m_justReset = false;
     m_moveAnswered = false;
     m_jogAnswered = false;
+    m_placeChanged = false;
+    m_systemAnswered = false;
+    // frmMain reads these only after this
+    readVector(line, "MPos:", m_position);
+    readVector(line, "WCO:", m_workOffset);
     // A speed of 0 does not say that it is off
     if (line.contains(spindle) && m_spindle == SpindleOff) m_spindle = SpindleOn;
 
@@ -411,8 +565,11 @@ void ShopController::statusLine(const QString &line)
         }
     }
 
+    findDirections();
     continueEndingJog();
     restoreCoordinateSystem();
+    continueToZero();
+    startJog();
 }
 
 void ShopController::answerLine(bool ok)
@@ -433,6 +590,7 @@ void ShopController::answerLine(bool ok)
             m_jogAnswered = true;
         } else if (command == "$H") {
             m_homed = true;
+            m_directionsWanted = true;
             m_alarm = 0;
             m_alarmNeedsReset = false;
             m_stopped = false;
@@ -453,6 +611,7 @@ void ShopController::answerLine(bool ok)
     if (mayMove(command)) {
         m_moveAnswered = true;
         m_idleReports = 0;
+        if (mayTravel(command)) m_placeChanged = true;
     }
     if (startsSpindle(command)) m_spindle = SpindleOn;
     if (!ok) {
@@ -469,6 +628,7 @@ void ShopController::answerLine(bool ok)
     const QString system = systemOf(command);
     if (!system.isEmpty()) {
         m_coordinateSystem = system;
+        m_systemAnswered = true;
         // Restored, or somebody chose another one meanwhile
         m_restoreSystem.clear();
         m_restoreSent = false;
@@ -591,6 +751,8 @@ void ShopController::reset(bool positionLost)
 
 void ShopController::ask(Request request)
 {
+    // Grbl may report only when homing is over, and then a press would start
+    dropJog();
     if (needsReset()) reset(true);
 
     m_request = request;
@@ -661,6 +823,7 @@ void ShopController::cutOff()
 {
     m_stops++;
     m_jogEnding = false;        // the jog ends with everything else
+    dropJog();                  // and only a fresh press starts another
 
     // Scripts that wait for something, further up the stack
     foreach (const QPointer<QScriptEngine> &engine, m_engines) {
@@ -676,6 +839,7 @@ void ShopController::cutOff()
 // The rule: while the shop view is open, frmMain's jog buttons and keys send no $J,
 // whatever is held (mayJog()). Opening and closing it puts the buttons up, so that a
 // release changes nothing, and switches keyboard control off until the user wants it.
+// Any jog under way ends then, too.
 void ShopController::switchJogging()
 {
     m_switches++;
@@ -688,6 +852,8 @@ void ShopController::switchJogging()
     // the timer: events that wait while Candle is busy do not look like silence
     m_keysHeld = true;
     m_quietTicks = 0;
+    dropJog();
+    endJog();
 
     if (!m_active) return;
 
@@ -696,7 +862,6 @@ void ShopController::switchJogging()
     if (m_main->m_storedKeyboardControl) m_keyboardControl = true;
     m_main->m_storedKeyboardControl = false;
     m_main->ui->chkKeyboardControl->setChecked(false);
-    endJog();
 }
 
 QList<QAbstractButton*> ShopController::jogButtons() const
@@ -721,8 +886,7 @@ void ShopController::endJog()
 {
     const bool jogging = m_jogAnswered || m_deviceState == frmMain::DeviceJog || isJogPending();
 
-    for (int i = m_main->m_queue.count() - 1; i >= 0; i--)
-        if (m_main->m_queue.at(i).command.startsWith("$J", Qt::CaseInsensitive)) m_main->m_queue.removeAt(i);
+    removeQueuedJogs();
 
     // A stop or a reset ends it as well
     if (!jogging || !isConnected() || !m_main->m_resetCompleted || stopping()) return;
@@ -737,6 +901,104 @@ void ShopController::continueEndingJog()
     // A jog cancel overtakes the lines that Grbl has not read yet
     m_jogEnding = isJogPending() || m_deviceState == frmMain::DeviceJog;
     if (m_jogEnding) m_main->m_currentConnection->send("\x85");
+}
+
+// ---------------------------------------------------------------------------
+// Jogging
+// ---------------------------------------------------------------------------
+
+// Sends the jog that was pressed, now or at a later report. Nothing is sent for a press
+// that is over: jogEnd(), and all that ends a jog, take it back
+void ShopController::startJog()
+{
+    if (!m_jogWaiting) return;
+    if (!isReadyToMove()) {
+        m_jogWaiting = false;
+        return;
+    }
+    if (m_jogEnding || !isPlaceKnown()) return;
+
+    const bool hold = m_jogStep == 0;
+    if (isJogOver()) {
+        m_jogs = 0;
+        m_jogTarget = m_position;
+    } else if (hold || m_jogs == 0 || m_jogs >= MAXJOGS) {
+        return;         // the end of a Hold jog, or of somebody else's, is not known
+    }
+    m_jogWaiting = false;
+
+    double distance = m_jogStep;
+    if (hold) distance = m_limits.ready() ? (m_limits.max() - m_limits.min()).length()
+                                          : m_main->holdJogDistance(m_jogDirection);
+    distance = m_limits.jogDistance(m_jogDirection, m_jogTarget, distance);
+    if (distance < SMALLEST) return;
+
+    QString words = "G91";
+    for (int i = 0; i < 3; i++)
+        if (m_jogDirection[i] != 0) words += "XYZ"[i] + number(m_jogDirection[i] * distance);
+    m_holding = hold;
+    m_jogs++;
+    m_jogTarget += m_jogDirection * distance;
+    sendJog(words, m_jogDirection, m_jogFeed);
+}
+
+// Goes to X0 Y0 when Z is up. That is seen by a report and not by the answer: Z may
+// have been stopped or refused
+void ShopController::continueToZero()
+{
+    if (!m_goingToZero || (isReadyToMove() && !isJogOver())) return;
+
+    m_goingToZero = false;
+    if (!isFree() || !isZeroKnown() || !isZeroInReach()) return;
+    if (m_position.z() < m_safeHeight - 0.05) return;       // more than the smallest step of Z
+
+    sendJog("G90X0Y0", QVector3D(1, 1, 0), JOGSPEEDS[m_jogSpeed]);
+}
+
+void ShopController::sendJog(const QString &words, const QVector3D &direction, double feed)
+{
+    if (direction.z() != 0) feed = qMin(feed, ZSPEED);
+    for (int i = 0; i < 3; i++) {
+        const double most = m_main->m_settings->deviceSettings().value(110 + i);
+        if (direction[i] != 0 && most > 0) feed = qMin(feed, most);
+    }
+    m_main->sendCommand("$J=G21" + words + "F" + number(feed), -3, m_main->m_settings->showUICommands());
+}
+
+void ShopController::dropJog()
+{
+    m_jogWaiting = false;
+    m_holding = false;
+    m_goingToZero = false;
+}
+
+void ShopController::removeQueuedJogs()
+{
+    for (int i = m_main->m_queue.count() - 1; i >= 0; i--)
+        if (m_main->m_queue.at(i).command.startsWith("$J", Qt::CaseInsensitive)) m_main->m_queue.removeAt(i);
+}
+
+// Afterwards there is no connection to end it with, and no reports to see it end
+void ShopController::endJogBeforeClosing()
+{
+    dropJog();
+    endJog();
+
+    QElapsedTimer time;
+    time.start();
+    while (m_jogEnding && time.elapsed() < CLOSETIME)
+        qApp->processEvents(QEventLoop::ExcludeUserInputEvents | QEventLoop::WaitForMoreEvents);
+}
+
+// Which way the machine can go, from where it stands after homing
+void ShopController::findDirections()
+{
+    if (!m_directionsWanted || !m_homed) return;
+
+    frmSettings *settings = m_main->m_settings;
+    const bool plus[3] = { settings->referenceXPlus(), settings->referenceYPlus(), settings->referenceZPlus() };
+    m_directionsWanted = false;
+    m_limits.learnDirections(m_position, plus);
 }
 
 bool ShopController::keyboardControlLoaded(bool on)
@@ -756,6 +1018,8 @@ void ShopController::forgetPosition()
 {
     m_homed = false;
     m_unlocked = false;
+    m_directionsWanted = false;
+    m_limits.clearHomed();
 }
 
 void ShopController::forgetOffsets(bool restore)
@@ -781,6 +1045,8 @@ void ShopController::forgetOffsets(bool restore)
     m_justReset = false;
     m_moveAnswered = false;
     m_jogAnswered = false;
+    m_placeChanged = false;
+    m_systemAnswered = false;
 }
 
 void ShopController::onTimer()
@@ -789,7 +1055,7 @@ void ShopController::onTimer()
     const ShopState::Screen before = screen();
 
     // Reports may be rare, or off while a message box is open
-    if ((m_hold.holdsSending() || !m_restoreSystem.isEmpty()) && isConnected()
+    if ((m_hold.holdsSending() || !m_restoreSystem.isEmpty() || m_jogEnding) && isConnected()
             && m_main->m_resetCompleted && !isHoming()
             && now - qMax(m_statusTime, m_queryTime) >= QUERYTIME) {
         m_queryTime = now;
@@ -804,7 +1070,8 @@ void ShopController::onTimer()
 
     if (m_keysHeld && QGuiApplication::focusWindow() && ++m_quietTicks >= QUIETTICKS) m_keysHeld = false;
 
-    if (!m_active && !m_hold.holdsSending() && m_restoreSystem.isEmpty() && !m_keysHeld) m_timer.stop();
+    if (!m_active && !m_hold.holdsSending() && m_restoreSystem.isEmpty() && !m_keysHeld && !m_jogEnding)
+        m_timer.stop();
     if (screen() != before) notify();
 }
 
@@ -857,6 +1124,56 @@ bool ShopController::isMovePending() const
     foreach (const CommandAttributes &ca, m_main->m_commands)
         if (mayMove(ca.command)) return true;
     return false;
+}
+
+// Nothing is left of any jog, by a report that came after its answer
+bool ShopController::isJogOver() const
+{
+    foreach (const CommandQueue &cq, m_main->m_queue)
+        if (cq.command.startsWith("$J", Qt::CaseInsensitive)) return false;
+    return m_deviceState == frmMain::DeviceIdle && !m_jogAnswered && !isJogPending();
+}
+
+// Whether the screen allows jogs, zero and go to. Not in a job or while homing, not in
+// an alarm, a stop or a pause, and not disconnected
+bool ShopController::isReadyToMove() const
+{
+    if (!isSettled() || !m_restoreSystem.isEmpty() || m_request != NoRequest
+            || m_main->m_senderState != frmMain::SenderStopped
+            || (m_deviceState != frmMain::DeviceIdle && m_deviceState != frmMain::DeviceJog)) return false;
+
+    const ShopState::Screen current = screen();
+    return current == ShopState::Ready || current == ShopState::Stopped || current == ShopState::Jogging;
+}
+
+// Whether m_position still counts, but for jogs
+bool ShopController::isPlaceKnown() const
+{
+    if (m_placeChanged || m_directionsWanted) return false;
+    foreach (const CommandAttributes &ca, m_main->m_commands)
+        if (mayTravel(words(ca.command))) return false;
+    foreach (const CommandQueue &cq, m_main->m_queue)
+        if (mayTravel(words(cq.command))) return false;
+    return true;
+}
+
+// Whether m_workOffset still counts
+bool ShopController::isZeroKnown() const
+{
+    if (m_moveAnswered || m_systemAnswered || isMovePending()) return false;
+    foreach (const CommandAttributes &ca, m_main->m_commands)
+        if (!systemOf(words(ca.command)).isEmpty()) return false;
+    return true;
+}
+
+bool ShopController::isZeroInReach() const
+{
+    if (!m_limits.ready()) return false;
+
+    const QVector3D low = m_limits.min(), high = m_limits.max();
+    for (int i = 0; i < 2; i++)
+        if (m_workOffset[i] < low[i] - 0.005 || m_workOffset[i] > high[i] + 0.005) return false;
+    return true;
 }
 
 bool ShopController::isSpindleOff() const
@@ -968,6 +1285,9 @@ ShopState ShopController::state() const
         m_main->toMetric(ui->txtMPosZ->value()));
     s.homed = m_homed;
     s.unlocked = m_unlocked;
+    s.limitsKnown = m_limits.ready();
+    s.jogStep = m_step;
+    s.jogSpeed = m_jogSpeed;
     s.alarm = m_alarm;
     s.notice = m_notice;
     s.coordinateSystem = m_restoreSystem.isEmpty() ? m_coordinateSystem : m_restoreSystem;

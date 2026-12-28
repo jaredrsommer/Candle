@@ -352,6 +352,9 @@ QJsonObject AutomationTools::shopStateObject() const
     state["machine"] = machine;
     state["homed"] = s.homed;
     state["unlocked"] = s.unlocked;
+    state["limitsKnown"] = s.limitsKnown;
+    state["jogStep"] = s.jogStep;
+    state["jogSpeed"] = s.jogSpeed;
     state["hasProgram"] = s.hasProgram;
     state["file"] = s.file;
     state["coordinateSystem"] = s.coordinateSystem;
@@ -637,8 +640,23 @@ QJsonArray AutomationTools::toolList() const
         QJsonObject action;
         action["type"] = "string";
         action["enum"] = QJsonArray() << "activate" << "deactivate" << "home" << "unlock" << "start"
-            << "pause" << "resume" << "stop";
+            << "pause" << "resume" << "stop" << "jogStart" << "jogEnd" << "setStep" << "setJogSpeed"
+            << "zero" << "goToXY0" << "raiseZ";
         props["action"] = action;
+        QJsonObject axis;
+        axis["type"] = "number";
+        axis["description"] = "jogStart: direction of this axis, -1, 0 or 1.";
+        props["x"] = axis;
+        props["y"] = axis;
+        props["z"] = axis;
+        QJsonObject value;
+        value["type"] = "number";
+        value["description"] = "setStep: mm, 0 for Hold, which jogs until jogEnd. setJogSpeed: 0 to 2.";
+        props["value"] = value;
+        QJsonObject axes;
+        axes["type"] = "string";
+        axes["description"] = "zero: such as \"X0 Y0\".";
+        props["axes"] = axes;
         tools.append(toolDesc("shop_action",
             QString::fromLatin1("Press a button of the shop view. As there, an action that does not fit "
             "the current screen does nothing: see shop_state.") + QLatin1String(motionWarning), props,
@@ -922,20 +940,32 @@ void AutomationTools::call(const QString &tool, const QJsonObject &args, ResultC
         static const QMap<QString, void (ShopController::*)()> actions {
             { "home", &ShopController::home }, { "unlock", &ShopController::unlock },
             { "start", &ShopController::start }, { "pause", &ShopController::pause },
-            { "resume", &ShopController::resume }, { "stop", &ShopController::stop }
+            { "resume", &ShopController::resume }, { "stop", &ShopController::stop },
+            { "jogEnd", &ShopController::jogEnd }, { "goToXY0", &ShopController::goToXY0 },
+            { "raiseZ", &ShopController::raiseZ }
         };
+        static const QStringList withValue { "jogStart", "setStep", "setJogSpeed", "zero" };
         ShopController *shop = m_main->m_shop;
         QString action = args.value("action").toString();
 
         if (action == "activate" || action == "deactivate") {
             shop->setActive(action == "activate");
-        } else if (!actions.contains(action)) {
-            done(textContent("Unknown action (use activate/deactivate/home/unlock/start/pause/resume/stop)."),
-                true);
+        } else if (!actions.contains(action) && !withValue.contains(action)) {
+            done(textContent("Unknown action (use " + (QStringList() << "activate" << "deactivate"
+                << actions.keys() << withValue).join('/') + ")."), true);
             return;
         } else if (!shop->isActive()) {
             done(textContent("The shop view is not active."), true);
             return;
+        } else if (action == "jogStart") {
+            shop->jogStart(QVector3D(args.value("x").toDouble(), args.value("y").toDouble(),
+                args.value("z").toDouble()));
+        } else if (action == "setStep") {
+            shop->setStep(args.value("value").toDouble(-1));
+        } else if (action == "setJogSpeed") {
+            shop->setJogSpeed(args.value("value").toInt(-1));
+        } else if (action == "zero") {
+            shop->zero(args.value("axes").toString());
         } else {
             (shop->*actions.value(action))();
         }

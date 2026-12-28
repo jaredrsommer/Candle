@@ -35,6 +35,9 @@ struct ShopState
     int alarm = 0;              // Grbl's code, 0 for none
     int line = 0, lines = 0;
     QTime elapsed, remaining;
+    bool limitsKnown = false;   // homed and the size is known: go to zero and raise Z work
+    double jogStep = 1;         // 0 for Hold
+    int jogSpeed = 1;           // 0 slow, 1 medium, 2 fast
     int feedOverride = 100, spindleOverride = 100;
 };
 

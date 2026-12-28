@@ -9,6 +9,7 @@
 #include <QTimer>
 
 #include "holdsequence.h"
+#include "machinelimits.h"
 #include "shopstate.h"
 
 class QAbstractButton;
@@ -31,11 +32,13 @@ public:
 
     bool isActive() const { return m_active; }
     ShopState state() const;
+    const MachineLimits &limits() const { return m_limits; }
 
     // Hooks for frmMain
     void rawLine(const QString &line);          // every line, before frmMain handles it
     void resetSent();                           // a soft reset is on its way
     void connectionChanged();                   // connected or disconnected
+    void settingsReceived();                    // the answer to $$ was stored
     bool holdsSending() const { return m_hold.holdsSending(); }
     bool stopping() const { return m_hold.phase() == HoldSequence::Stopping; }
     bool waitsForIdle() const;                  // the last line does not end the job yet
@@ -69,6 +72,25 @@ public slots:
     void pause();
     void resume();
     void stop();
+
+    // A jog button of the view calls jogStart() when it is pushed and jogEnd() when it
+    // is let go. The view must also call jogEnd() when that button is disabled or hidden;
+    // it may be called at any time and as often as wanted. The controller itself does it
+    // when the window is hidden, minimized, closed or loses the keyboard, and drops the
+    // press at a stop, an alarm, a lost connection and when it is deactivated.
+    //
+    // Only the signs of the direction count. A step goes on after jogEnd(), a jog with
+    // step 0 (Hold) ends with it. A press that comes while an earlier jog is still
+    // ending waits for that, as long as it lasts
+    void jogStart(QVector3D direction);
+    void jogEnd();
+    void setStep(double mm);                    // 0 = Hold; counts from the next press
+    void setJogSpeed(int index);                // 0 slow, 1 medium, 2 fast; the same
+
+    // Only with the machine at rest
+    void zero(QString axes);                    // "X0 Y0": which axes are at 0 here
+    void goToXY0();                             // raises Z first if it is low
+    void raiseZ();
 
 signals:
     void changed(const ShopState &state);
@@ -107,6 +129,15 @@ private:
     void continueEndingJog();
     void addNotice(const QString &text);
 
+    void startJog();
+    void continueToZero();
+    void dropJog();
+    void endJogBeforeClosing();
+    void removeQueuedJogs();
+    void sendJog(const QString &words, const QVector3D &direction, double feed);
+    void findDirections();
+    void readVector(const QString &line, const QString &name, QVector3D &value) const;
+
     void forgetPosition();
     void forgetOffsets(bool restore);
 
@@ -114,6 +145,12 @@ private:
     bool isHoming() const;
     bool isJogPending() const;
     bool isMovePending() const;
+    bool isJogOver() const;
+    bool isReadyToMove() const;
+    bool isPlaceKnown() const;
+    bool isZeroKnown() const;
+    bool isFree() const { return isReadyToMove() && !m_jogEnding && isJogOver() && isPlaceKnown(); }
+    bool isZeroInReach() const;
     bool isSpindleOff() const;
     bool isSettled() const;
     bool needsReset() const;
@@ -131,6 +168,10 @@ private:
     bool m_unlocked = false;
     int m_alarm = 0;
     bool m_alarmNeedsReset = false;
+    MachineLimits m_limits;
+    bool m_directionsWanted = false;            // homed: the next report tells them
+    QVector3D m_position;                       // machine, by the last report
+    QVector3D m_workOffset;
 
     // Last status report, and what was answered since
     int m_deviceState = -1;
@@ -139,6 +180,8 @@ private:
     bool m_justReset = false;                   // no report yet since a reset
     bool m_moveAnswered = false;
     bool m_jogAnswered = false;
+    bool m_placeChanged = false;                // by something else than a jog
+    bool m_systemAnswered = false;
     int m_idleReports = 0;                      // in a row, with nothing answered between
     Spindle m_spindle = SpindleUnknown;         // by what was answered and reported
     bool m_rawLines = false;                    // sent by a script past the sender
@@ -167,9 +210,23 @@ private:
     Request m_request = NoRequest;
     qint64 m_requestTime = 0;                   // when it had to reset first
 
+    // Jogging
+    double m_step = 1;
+    int m_jogSpeed = 1;
+    QVector3D m_jogDirection;                   // of the press that waits, with
+    double m_jogStep = 0;                       // the step and
+    double m_jogFeed = 0;                       // the speed there were then
+    bool m_jogWaiting = false;                  // pressed, and nothing sent yet
+    bool m_holding = false;                     // a Hold jog was sent and not let go
+    int m_jogs = 0;                             // sent since the machine was at rest
+    QVector3D m_jogTarget;                      // where these end
+    bool m_goingToZero = false;                 // Z is on its way up
+    double m_safeHeight = 0;
+    bool m_jogLost = false;                     // was under way when the connection was lost
+
     // Classic jog buttons and keyboard control
     int m_switches = 0;
-    bool m_jogEnding = false;                   // one that was under way when the view was opened
+    bool m_jogEnding = false;                   // cancelled, but not over for all we know
     bool m_keysHeld = false;                    // since the shop view was closed, for all we know
     int m_quietTicks = 0;                       // of the timer, since a key event or a change of window
     bool m_opened = false;                      // ever
