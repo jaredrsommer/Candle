@@ -857,6 +857,26 @@ class Jogs(ShopTest):
                     candle.wait(lambda: len(self.jogs(candle)) == 2, what="the next jog")
                     self.x.button(False)
 
+    def test_a_repeating_key_is_no_fresh_press(self):
+        for mode in (self.CONTINUOUS, self.STEP):
+            with self.subTest(mode):
+                candle = self.jogging(mode, keys=True)
+                self.x.no_repeats()
+                jogs = self.hold(candle, "cmdXPlus")
+                self.x.repeat("KP_6", 0.01)
+                if mode == self.STEP:
+                    self.assertNoJog(candle, jogs)  # held all the time: one step
+                time.sleep(1)
+                self.assertEqual(candle.sim({"get": "state"})["state"], "Jog")
+                jogs = len(self.jogs(candle))
+                candle.shop("stop")
+                self.screen(candle, "Stopped")
+                self.x.repeat("KP_6", 0.3)
+                self.x.repeat("KP_6", 0.01)
+                self.assertNoJog(candle, jogs)
+                self.x.key("KP_6", False)
+                self.assertFreshPressJogs(candle, jogs)
+
     # --- a release that never comes
 
     def missed(self, mode, lose, back):

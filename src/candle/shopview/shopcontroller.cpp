@@ -334,6 +334,13 @@ void ShopController::runtimeCommandSent(const QString &command)
 
 bool ShopController::eventFilter(QObject *obj, QEvent *event)
 {
+    if (event->type() == QEvent::ShortcutOverride || event->type() == QEvent::KeyPress
+            || event->type() == QEvent::KeyRelease) {
+        m_keyTime = static_cast<QKeyEvent*>(event)->timestamp();
+    } else if (event->type() == QEvent::MouseButtonPress) {
+        m_keyTime = 0;
+    }
+
     if (m_ownsJog && m_jogDirections.contains(obj)) {
         switch (event->type()) {
         case QEvent::MouseButtonPress:
@@ -673,16 +680,13 @@ void ShopController::cutOff()
     m_jogButtons.clear();
     m_jogEnding = false;
     m_stepWaits = false;
+    m_releasedJog = false;
     if (m_ownsJog) m_main->m_jogVector = QVector4D();
 
     // Scripts that wait for something, further up the stack
     foreach (const QPointer<QScriptEngine> &engine, m_engines) {
         if (engine && engine->isEvaluating() && !m_stoppedEngines.contains(engine))
             m_stoppedEngines.append(engine);
-    }
-    if (!m_stoppedEngines.isEmpty() && !m_filtering) {
-        m_filtering = true;
-        qApp->installEventFilter(this);
     }
 }
 
@@ -720,6 +724,10 @@ void ShopController::ownJog()
 {
     if (m_ownsJog) return;
 
+    // For the scripts, too. It has to come before frmMain's filter, which turns
+    // keys into jogs, and the last one installed comes first
+    qApp->installEventFilter(this);
+
     // A button that is down already has to be pressed again
     m_ownsJog = true;
     if (!m_main->m_jogVector.isNull()) endJog();
@@ -741,12 +749,20 @@ void ShopController::jogButtonChanged(QAbstractButton *button, bool pressed)
     if (!m_ownsJog) return;
 
     bool changed;
-    if (pressed) {
+    if (pressed && button == m_releasedButton && m_keyTime && m_keyTime == m_releaseTime) {
+        // X11 repeats a held key by letting it up and down at the same time, and
+        // Qt does not always notice. It is as good or as stopped as before
+        changed = false;
+        if (m_releasedJog) m_jogButtons.insert(button);
+    } else if (pressed) {
         // As in the classic view the buttons of the A axis have to be visible
         changed = button->isEnabled() && (!m_jogDirections[button].w() || button->isVisible());
         if (changed) m_jogButtons.insert(button);
     } else {
         changed = m_jogButtons.remove(button);
+        m_releasedButton = button;
+        m_releaseTime = m_keyTime;
+        m_releasedJog = changed;
     }
 
     // Whatever frmMain's handler has made of it
@@ -776,6 +792,7 @@ void ShopController::endJog()
     m_jogButtons.clear();
     m_main->m_jogVector = QVector4D();
     m_stepWaits = false;
+    m_releasedJog = false;
 
     for (int i = m_main->m_queue.count() - 1; i >= 0; i--)
         if (m_main->m_queue.at(i).command.startsWith("$J", Qt::CaseInsensitive)) m_main->m_queue.removeAt(i);

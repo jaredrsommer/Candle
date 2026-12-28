@@ -9,6 +9,7 @@
 
 import ctypes
 import json
+import time
 
 from harness import shortcuts
 
@@ -21,6 +22,15 @@ KEYPAD = 0x20000000     # Qt::KeypadModifier
 JOG_KEYS = shortcuts(**{action: KEYPAD | ord(digit) for action, digit in {
     "actJogYMinus": "2", "actJogXMinus": "4", "actJogStop": "5",
     "actJogXPlus": "6", "actJogYPlus": "8"}.items()})
+
+
+class _KeyEvent(ctypes.Structure):
+    _fields_ = [("type", ctypes.c_int), ("serial", ctypes.c_ulong), ("send_event", ctypes.c_int),
+                ("display", ctypes.c_void_p), ("window", ctypes.c_ulong),
+                ("root", ctypes.c_ulong), ("subwindow", ctypes.c_ulong), ("time", ctypes.c_ulong),
+                ("x", ctypes.c_int), ("y", ctypes.c_int), ("x_root", ctypes.c_int),
+                ("y_root", ctypes.c_int), ("state", ctypes.c_uint), ("keycode", ctypes.c_uint),
+                ("same_screen", ctypes.c_int)]
 
 
 class XInput:
@@ -85,6 +95,27 @@ class XInput:
     def key(self, name, down):
         self.xtst.XTestFakeKeyEvent(self.display, KEYS[name], int(down), 0)
         self._sync()
+
+    def no_repeats(self):
+        self.x.XAutoRepeatOff(self.display)
+        self._sync()
+
+    def repeat(self, name, gap):
+        """What the X server sends when a held key repeats: up and down with one time.
+
+        With a gap between them, as on a busy computer. Call no_repeats() before
+        the key goes down, or the server's own pairs get mixed with these.
+        """
+        self.repeats = getattr(self, "repeats", 1000) + 1000
+        for kind, mask in ((3, 2), (2, 1)):         # KeyRelease, KeyPress
+            event = _KeyEvent(kind, 0, 1, self.display, self.window, self.root.value, 0,
+                              self.repeats, 1, 1, 1, 1, 16, KEYS[name], 1)     # 16: Num Lock
+            union = ctypes.create_string_buffer(192)
+            ctypes.memmove(union, ctypes.byref(event), ctypes.sizeof(event))
+            self.x.XSendEvent(self.display, ctypes.c_ulong(self.window), 0,
+                              ctypes.c_long(mask), union)
+            self._sync()
+            time.sleep(gap)
 
     def button(self, down):
         self.xtst.XTestFakeButtonEvent(self.display, 1, int(down), 0)

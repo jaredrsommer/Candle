@@ -171,9 +171,12 @@ private:
     bool m_jogEnding = false;
     int m_jogStops = 0;
     int m_mouseStops = 0;                       // m_jogStops at the last mouse press
+    ulong m_keyTime = 0;                        // of the key event that is handled, or 0
+    ulong m_releaseTime = 0;                    // the same for the last button released
+    QObject *m_releasedButton = nullptr;
+    bool m_releasedJog = false;                 // it was one of m_jogButtons
     QList<QPointer<QScriptEngine>> m_engines;
     QList<QPointer<QScriptEngine>> m_stoppedEngines;
-    bool m_filtering = false;
     bool m_resetAfterJog = false;
     bool m_ownReset = false;
     bool m_held = false;
