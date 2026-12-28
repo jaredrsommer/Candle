@@ -670,9 +670,10 @@ class Jogs(ShopTest):
     def still_held(self, button="cmdXPlus", real=False):
         """What a button or key that stays down goes on doing."""
         if not self.keys:
-            self.x.point(button, dx=300)        # off the button and back on
-            time.sleep(0.1)
-            self.x.point(button)
+            # Within the button first: outside Candle may start to drag the panel
+            for dx in (5, 0, 60, 0):
+                self.x.point(button, dx=dx)
+                time.sleep(0.1)
         elif real:
             time.sleep(3)
         else:
@@ -905,16 +906,21 @@ class Jogs(ShopTest):
         self.assertNoJog(candle, 2)
 
     def test_opened_during_a_job_of_the_classic_view(self):
-        candle = self.jogging(self.CONTINUOUS, keys=True, speed=10)
-        candle.click("cmdFileSend")
-        candle.shop("activate")
-        candle.wait(candle.message_boxes, 30, "the job to finish")
-        candle.dismiss()
-        self.assertFalse(self.ticked(candle))
-        candle.shop("deactivate")
-        candle.click("cmdCheck")                # updates the controls
-        time.sleep(0.5)
-        self.assertFalse(self.ticked(candle))
+        for closed in (False, True):
+            with self.subTest(closed=closed):
+                candle = self.jogging(self.CONTINUOUS, keys=True)
+                candle.click("cmdFileSend")
+                candle.shop("activate")
+                if closed:
+                    candle.shop("deactivate")
+                self.assertEqual(candle.state()["sender"], "Transferring")
+                candle.sim({"speed": 10})
+                candle.wait(candle.message_boxes, 30, "the job to finish")
+                candle.dismiss()                # Candle switches it on again here
+                self.assertFalse(self.ticked(candle))
+                if not closed:
+                    candle.shop("deactivate")
+                    self.assertFalse(self.ticked(candle))
 
     def saved_keyboard_control(self, candle):
         """Close Candle as the user does, and look into its settings."""
