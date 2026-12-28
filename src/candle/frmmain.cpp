@@ -64,7 +64,6 @@ frmMain::frmMain(QWidget *parent) : QMainWindow(parent), ui(new Ui::frmMain)
     m_settings = new frmSettings(this);
     m_about = new frmAbout(this);
     ui->setupUi(this);
-    m_shop->watchJogButtons();
 
     initUi();
     initDrawers();
@@ -1207,6 +1206,15 @@ void frmMain::on_grpHeightMap_toggled(bool arg1)
 
 void frmMain::on_chkKeyboardControl_toggled(bool checked)
 {
+    if (checked) {
+        // Not while the shop view is open
+        if (m_shop->isActive()) {
+            ui->chkKeyboardControl->setChecked(false);
+            return;
+        }
+        m_shop->keyboardControlTicked();
+    }
+
     ui->grpJog->setProperty("overrided", checked);
     style()->unpolish(ui->grpJog);
     ui->grpJog->ensurePolished();
@@ -1215,7 +1223,7 @@ void frmMain::on_chkKeyboardControl_toggled(bool checked)
     if (checked) {
         sendCommand("$G", -2, m_settings->showUICommands());
     } else {
-        if (m_absoluteCoordinates) sendCommand("G90", -1, m_settings->showUICommands());
+        if (m_absoluteCoordinates && !m_shop->isActive()) sendCommand("G90", -1, m_settings->showUICommands());
     }
 
     if ((m_senderState != SenderTransferring) && (m_senderState != SenderStopping))
@@ -3594,7 +3602,7 @@ void frmMain::storeSettings()
     set->setValue("fontSize", m_settings->fontSize());
     set->setValue("panelWidth", m_settings->panelWidth());
     set->setValue("theme", m_settings->theme());
-    set->setValue("keyboardControl", m_storedKeyboardControl);
+    set->setValue("keyboardControl", m_storedKeyboardControl || m_shop->keepsKeyboardControl());
 
     set->setValue("useStartCommands", m_settings->useStartCommands());
     set->setValue("startCommands", m_settings->startCommands());
@@ -3835,7 +3843,7 @@ void frmMain::restoreSettings()
     m_recentHeightmaps = set->value("recentHeightmaps", QStringList()).toStringList();
     m_lastFolder = set->value("lastFolder", QDir::homePath()).toString();
 
-    m_storedKeyboardControl = set->value("keyboardControl", false).toBool();
+    m_storedKeyboardControl = m_shop->keyboardControlLoaded(set->value("keyboardControl", false).toBool());
 
     auto steps = m_settings->jogSteps();
     steps.prepend(ui->cboJogStep->items().first());
@@ -5971,7 +5979,7 @@ bool frmMain::eventFilter(QObject *obj, QEvent *event)
         }
 
         if ((m_senderState != SenderTransferring) && (m_senderState != SenderStopping)
-            && ui->chkKeyboardControl->isChecked() && !ev->isAutoRepeat())
+            && ui->chkKeyboardControl->isChecked() && !ev->isAutoRepeat() && m_shop->mayKeysJog())
         {
             static QList<QAction*> acts;
             if (acts.isEmpty()) acts << ui->actJogXMinus << ui->actJogXPlus
@@ -6284,7 +6292,7 @@ void frmMain::jogStep()
     if (ui->cboJogStep->currentText().toDouble() != 0) {
         QVector4D vec = m_jogVector * ui->cboJogStep->currentText().toDouble();
 
-        if (vec.length() && m_shop->mayJog(m_jogVector)) {
+        if (vec.length() && m_shop->mayJog()) {
             if (m_settings->axisAEnabled()) {
                 sendCommand(QString("$J=%1G91X%2Y%3Z%4A%5F%6")
                     .arg(m_settings->units() ? "G20" : "G21")
@@ -6309,20 +6317,19 @@ void frmMain::jogContinuous()
 {
     static bool block = false;
     static QVector4D v;
-    static int stops = 0;
+    static int switches = 0;
 
     if ((ui->cboJogStep->currentText().toDouble() == 0) && !block) {
 
-        // Stopped: that jog is over, and its buttons are out of the vector
-        if (stops != m_shop->jogStops()) {
-            stops = m_shop->jogStops();
+        // The shop view was opened or closed: that jog is over
+        if (switches != m_shop->switches()) {
+            switches = m_shop->switches();
             v = QVector4D();
         }
 
         if (m_jogVector != v) {
             // Store jog vector before block
             QVector4D j = m_jogVector;
-            const bool owned = m_shop->ownsJog();
 
             if (v.length())
             {
@@ -6337,9 +6344,8 @@ void frmMain::jogContinuous()
 
                 block = false;
 
-                // Stopped meanwhile: do not start the next jog
-                if (stops != m_shop->jogStops()) return;
-                if (owned) j = m_jogVector;     // or released
+                // The same meanwhile: do not start the next jog
+                if (switches != m_shop->switches()) return;
             }
 
             // Bounds
@@ -6368,7 +6374,7 @@ void frmMain::jogContinuous()
             vec.setW(j.w() * 360.0);
 
             if (vec.length()) {
-                if (!m_shop->mayJog(j)) return;     // asks again at the next report
+                if (!m_shop->mayJog()) return;     // asks again at the next report
 
                 if (m_settings->axisAEnabled()) {
                     sendCommand(QString("$J=%1G91X%2Y%3Z%4A%5F%6")

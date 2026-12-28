@@ -24,8 +24,9 @@ const int REQUESTTIME = 3000;       // home and unlock wait this long for a rese
 const int SETTINGSTIME = 900;       // frmMain asks for the settings 1 s after a reset
 const int SETTLETIME = 3000;        // and gets no answer if it takes longer than this
 
-const quint32 KEYUPTIME = 20;       // a key that was up for less has not been let go
-const int FOCUSTIME = 600;          // a key that is down repeats within this time
+// A key that is held repeats, after a delay of its own. This many ticks of the
+// timer without a key event, and none is held any more
+const int QUIETTICKS = 25;
 
 const qint64 LONGAGO = -1000000;
 
@@ -62,7 +63,6 @@ bool startsSpindle(const QString &words)
 ShopController::ShopController(frmMain *mainWindow) :
     QObject(mainWindow),
     m_main(mainWindow),
-    m_focusTime(LONGAGO),
     m_resetTime(LONGAGO),
     m_readyTime(LONGAGO)
 {
@@ -72,6 +72,8 @@ ShopController::ShopController(frmMain *mainWindow) :
     connect(&m_timer, &QTimer::timeout, this, &ShopController::onTimer);
     connect(m_main, &frmMain::senderStateChanged, this, &ShopController::onSenderStateChanged);
     connect(m_main, &frmMain::statusReceived, this, &ShopController::notify);
+    // A key that is held repeats in another window meanwhile
+    connect(qApp, &QGuiApplication::focusWindowChanged, this, [=]() { m_quietTicks = 0; });
 }
 
 // ---------------------------------------------------------------------------
@@ -86,12 +88,14 @@ void ShopController::setActive(bool active)
     if (active) {
         // The classic view goes on waiting for answers after an alarm
         if (m_alarm && !m_main->m_reseting) endJob();
-        ownJog();
+        // For the scripts, too. It has to come before frmMain's filter, which turns
+        // keys into jogs, and the last one installed comes first
+        qApp->installEventFilter(this);
         m_timer.start();
     } else {
         m_request = NoRequest;
-        disownJog();
     }
+    switchJogging();
 
     notify();
 }
@@ -340,44 +344,11 @@ bool ShopController::eventFilter(QObject *obj, QEvent *event)
 {
     if (event->type() == QEvent::ShortcutOverride || event->type() == QEvent::KeyPress
             || event->type() == QEvent::KeyRelease) {
-        keyChanged(static_cast<QKeyEvent*>(event));
-    } else if (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonDblClick
-            || event->type() == QEvent::MouseMove || event->type() == QEvent::MouseButtonRelease) {
-        m_byKey = false;
-    }
-
-    // The first fresh press after the shop view is one for the classic view
-    if (event->type() == QEvent::MouseButtonPress
-            ? static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton
-            : event->type() == QEvent::ShortcutOverride && m_freshKey) {
-        m_mayBeDown = false;
-        if (!m_active) disownJog();
-    }
-
-    if (m_ownsJog && m_jogDirections.contains(obj)) {
-        // Only the left mouse button pushes a button
-        switch (event->type()) {
-        case QEvent::MouseButtonPress:
-        case QEvent::MouseButtonDblClick:
-            if (static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton) m_mouseStops = m_jogStops;
-            break;
-        case QEvent::MouseMove:
-            // Off the button and back on would press it again, which is no fresh
-            // press once its jog was stopped
-            if ((static_cast<QMouseEvent*>(event)->buttons() & Qt::LeftButton)
-                    && m_mouseStops != m_jogStops) return true;
-            break;
-        case QEvent::MouseButtonRelease:
-            if (static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton) m_heldButtons.remove(obj);
-            break;
-        case QEvent::EnabledChange:
-        case QEvent::Hide:
-            if (m_heldButtons.contains(obj) && (event->type() == QEvent::Hide
-                    || !static_cast<QWidget*>(obj)->isEnabled())) releaseJogButtons();
-            break;
-        default:
-            break;
-        }
+        m_quietTicks = 0;
+        // The space bar pushes the button that has the focus
+        if (m_keysHeld && event->type() == QEvent::KeyPress
+                && static_cast<QKeyEvent*>(event)->key() == Qt::Key_Space
+                && jogButtons().contains(qobject_cast<QAbstractButton*>(obj))) return true;
     }
 
     // A script that was running at a stop is over when its engine is idle. The
@@ -439,7 +410,6 @@ void ShopController::statusLine(const QString &line)
     }
 
     continueEndingJog();
-    if (!m_active) disownJog();
     restoreCoordinateSystem();
 }
 
@@ -688,14 +658,7 @@ void ShopController::endJob()
 void ShopController::cutOff()
 {
     m_stops++;
-    m_jogStops++;
-
-    // The jog ends with everything else
-    m_jogButtons.clear();
-    m_jogEnding = false;
-    m_stepWaits = false;
-    m_releasedButton = nullptr;
-    if (m_ownsJog) m_main->m_jogVector = QVector4D();
+    m_jogEnding = false;        // the jog ends with everything else
 
     // Scripts that wait for something, further up the stack
     foreach (const QPointer<QScriptEngine> &engine, m_engines) {
@@ -705,159 +668,64 @@ void ShopController::cutOff()
 }
 
 // ---------------------------------------------------------------------------
-// Jog buttons
+// Classic jog buttons and keyboard control
 // ---------------------------------------------------------------------------
 
-// The rule: while the controller owns the jog buttons, a $J goes out only in the
-// direction that the buttons in m_jogButtons add up to, and not while a stop or
-// the end of a jog is under way. A button gets into m_jogButtons only when it is
-// pressed afresh, and it leaves with its release, any stop, and whatever may hide
-// the release. frmMain asks right before it sends, however it got there.
-bool ShopController::mayJog(const QVector4D &direction) const
+// The rule: while the shop view is open, frmMain's jog buttons and keys send no $J,
+// whatever is held (mayJog()). Opening and closing it puts the buttons up, so that a
+// release changes nothing, and switches keyboard control off until the user wants it.
+void ShopController::switchJogging()
 {
-    if (!m_ownsJog) return true;
+    m_switches++;
+    releaseJogButtons();
+    m_main->m_jogVector = QVector4D();
 
-    return !m_jogEnding && !stopping() && m_main->m_resetCompleted
-        && !direction.isNull() && direction == heldDirection();
+    // Qt cannot tell whether a key is down, and X11 repeats one by letting it up and
+    // down. But while it does there are key events all the time, so once there were none
+    // for a while, with the keyboard here, no key can go on jogging. Counted in ticks of
+    // the timer: events that wait while Candle is busy do not look like silence
+    m_keysHeld = true;
+    m_quietTicks = 0;
+
+    if (!m_active) return;
+
+    m_opened = true;
+    // It may be off during a job, to be restored afterwards
+    if (m_main->m_storedKeyboardControl) m_keyboardControl = true;
+    m_main->m_storedKeyboardControl = false;
+    m_main->ui->chkKeyboardControl->setChecked(false);
+    endJog();
 }
 
-QVector4D ShopController::heldDirection() const
-{
-    QVector4D direction;
-    foreach (QObject *button, m_jogButtons) direction += m_jogDirections[button];
-    return direction;
-}
-
-void ShopController::watchJogButtons()
+QList<QAbstractButton*> ShopController::jogButtons() const
 {
     const Ui::frmMain *ui = m_main->ui;
-    m_jogDirections = {
-        { ui->cmdXMinus, QVector4D(-1, 0, 0, 0) }, { ui->cmdXPlus, QVector4D(1, 0, 0, 0) },
-        { ui->cmdYMinus, QVector4D(0, -1, 0, 0) }, { ui->cmdYPlus, QVector4D(0, 1, 0, 0) },
-        { ui->cmdZMinus, QVector4D(0, 0, -1, 0) }, { ui->cmdZPlus, QVector4D(0, 0, 1, 0) },
-        { ui->cmdAMinus, QVector4D(0, 0, 0, -1) },
-        { ui->cmdAPlusX, QVector4D(0, 0, 0, 1) }, { ui->cmdAPlusY, QVector4D(0, 0, 0, 1) } };
-
-    // These come after frmMain's own handlers, and from keys as well
-    foreach (QObject *object, m_jogDirections.keys()) {
-        QAbstractButton *button = static_cast<QAbstractButton*>(object);
-        connect(button, &QAbstractButton::pressed, this, [=]() { jogButtonChanged(button, true); });
-        connect(button, &QAbstractButton::released, this, [=]() { jogButtonChanged(button, false); });
-        button->installEventFilter(this);
-    }
-    connect(ui->cmdStop, &QAbstractButton::clicked, this, &ShopController::endJog);
-
-    // From here on a key may go up without Candle being told
-    connect(qApp, &QGuiApplication::focusWindowChanged, this, &ShopController::onFocusWindowChanged);
-    connect(ui->chkKeyboardControl, &QAbstractButton::toggled, this, [=](bool checked) {
-        if (!checked) releaseJogButtons();
-    });
-}
-
-void ShopController::ownJog()
-{
-    if (m_ownsJog) return;
-
-    // For the scripts, too. It has to come before frmMain's filter, which turns
-    // keys into jogs, and the last one installed comes first
-    qApp->installEventFilter(this);
-
-    // A button that is down already has to be pressed again
-    m_ownsJog = true;
-    if (!m_main->m_jogVector.isNull()) endJog();
-}
-
-void ShopController::disownJog()
-{
-    // The classic view subtracts a button when it is released, so not before
-    // those are up that it would not have added. Nor would it know a held key
-    if (!m_ownsJog || !m_heldButtons.isEmpty() || m_mayBeDown || m_jogEnding || stopping()) return;
-
-    m_ownsJog = false;
-    m_main->m_jogVector = QVector4D();
-}
-
-void ShopController::keyChanged(const QKeyEvent *event)
-{
-    const quint32 key = event->nativeScanCode() ? event->nativeScanCode() : quint32(event->key());
-    const quint32 time = quint32(event->timestamp());
-
-    m_byKey = true;
-    if (event->type() == QEvent::KeyRelease) m_keyUps[key] = time;
-    m_keyUp = m_keyUps.value(key);
-
-    // X11 repeats a held key by letting it up and down at the same time, and Qt
-    // does not always notice. The times are the server's, so they tell however
-    // late the events come. A key that was held while the window got the keyboard
-    // may even repeat without going up
-    m_freshKey = !event->isAutoRepeat()
-        && !(m_keyUps.contains(key) && time - m_keyUp < KEYUPTIME)
-        && m_clock.elapsed() - m_focusTime >= FOCUSTIME;
-}
-
-void ShopController::jogButtonChanged(QAbstractButton *button, bool pressed)
-{
-    if (pressed) m_heldButtons.insert(button); else m_heldButtons.remove(button);
-    if (!m_ownsJog) return;
-
-    bool changed;
-    if (pressed && m_byKey && !m_freshKey) {
-        // Held all the time: it goes on if it was not stopped
-        changed = false;
-        if (button == m_releasedButton && m_keyUp == m_releasedTime) m_jogButtons.insert(button);
-    } else if (pressed) {
-        // As in the classic view the buttons of the A axis have to be visible
-        changed = button->isEnabled() && (!m_jogDirections[button].w() || button->isVisible());
-        if (changed) m_jogButtons.insert(button);
-    } else {
-        changed = m_jogButtons.remove(button);
-        m_releasedButton = changed && m_byKey ? button : nullptr;
-        m_releasedTime = m_keyUp;
-        if (m_byKey) m_mayBeDown = true;
-    }
-
-    // Whatever frmMain's handler has made of it
-    m_main->m_jogVector = heldDirection();
-
-    if (changed) jogStep();
-    if (!m_active) disownJog();
-}
-
-void ShopController::jogStep()
-{
-    m_stepWaits = m_jogEnding;
-    m_main->jogStep();
-}
-
-void ShopController::endJog()
-{
-    if (!m_ownsJog) return;
-
-    m_jogStops++;
-    m_jogButtons.clear();
-    m_main->m_jogVector = QVector4D();
-    m_stepWaits = false;
-    m_releasedButton = nullptr;
-
-    for (int i = m_main->m_queue.count() - 1; i >= 0; i--)
-        if (m_main->m_queue.at(i).command.startsWith("$J", Qt::CaseInsensitive)) m_main->m_queue.removeAt(i);
-
-    if (!isConnected() || !m_main->m_resetCompleted || stopping()) return;
-    m_jogEnding = true;
-    m_main->m_currentConnection->send("\x85");
+    return { ui->cmdXMinus, ui->cmdXPlus, ui->cmdYMinus, ui->cmdYPlus, ui->cmdZMinus, ui->cmdZPlus,
+        ui->cmdAMinus, ui->cmdAPlusX, ui->cmdAPlusY };
 }
 
 void ShopController::releaseJogButtons()
 {
-    const bool jogging = !m_jogButtons.isEmpty();
-    if (!m_ownsJog) return;
+    foreach (QAbstractButton *button, jogButtons()) {
+        button->setDown(false);
+        // Qt would push it again when the mouse moves on it with its button down.
+        // This release is not emitted, as the button is up
+        QMouseEvent release(QEvent::MouseButtonRelease, QPointF(), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        static_cast<QObject*>(button)->event(&release);
+    }
+}
 
-    // Or the next press of the same key would be taken for a repeated one
-    foreach (QObject *button, m_heldButtons) static_cast<QAbstractButton*>(button)->setDown(false);
-    if (!m_heldButtons.isEmpty()) m_mayBeDown = true;
-    m_heldButtons.clear();
-    m_releasedButton = nullptr;
-    if (jogging) endJog();
+void ShopController::endJog()
+{
+    const bool jogging = m_jogAnswered || m_deviceState == frmMain::DeviceJog || isJogPending();
+
+    for (int i = m_main->m_queue.count() - 1; i >= 0; i--)
+        if (m_main->m_queue.at(i).command.startsWith("$J", Qt::CaseInsensitive)) m_main->m_queue.removeAt(i);
+
+    // A stop or a reset ends it as well
+    if (!jogging || !isConnected() || !m_main->m_resetCompleted || stopping()) return;
+    m_jogEnding = true;
+    m_main->m_currentConnection->send("\x85");
 }
 
 void ShopController::continueEndingJog()
@@ -865,21 +733,16 @@ void ShopController::continueEndingJog()
     if (!m_jogEnding || stopping()) return;
 
     // A jog cancel overtakes the lines that Grbl has not read yet
-    if (isJogPending() || m_deviceState == frmMain::DeviceJog) {
-        m_main->m_currentConnection->send("\x85");
-        return;
-    }
-
-    m_jogEnding = false;
-    if (m_stepWaits && !m_jogButtons.isEmpty()) jogStep();
-    m_stepWaits = false;
+    m_jogEnding = isJogPending() || m_deviceState == frmMain::DeviceJog;
+    if (m_jogEnding) m_main->m_currentConnection->send("\x85");
 }
 
-void ShopController::onFocusWindowChanged(QWindow *window)
+bool ShopController::keyboardControlLoaded(bool on)
 {
-    // Not when it comes back: the click that does it may be on a jog button
-    if (window == m_main->ui->cmdXPlus->window()->windowHandle()) m_focusTime = m_clock.elapsed();
-    else releaseJogButtons();
+    if (!m_opened) return on;
+
+    m_keyboardControl = on;
+    return false;
 }
 
 void ShopController::addNotice(const QString &text)
@@ -937,7 +800,9 @@ void ShopController::onTimer()
     // The controller did not even answer the reset
     if (!m_main->m_resetCompleted && now - m_requestTime >= REQUESTTIME) m_request = NoRequest;
 
-    if (!m_active && !m_hold.holdsSending() && m_restoreSystem.isEmpty()) m_timer.stop();
+    if (m_keysHeld && QGuiApplication::focusWindow() && ++m_quietTicks >= QUIETTICKS) m_keysHeld = false;
+
+    if (!m_active && !m_hold.holdsSending() && m_restoreSystem.isEmpty() && !m_keysHeld) m_timer.stop();
     if (screen() != before) notify();
 }
 

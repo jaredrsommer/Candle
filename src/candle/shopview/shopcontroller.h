@@ -4,20 +4,15 @@
 #define SHOPCONTROLLER_H
 
 #include <QElapsedTimer>
-#include <QHash>
 #include <QObject>
 #include <QPointer>
-#include <QSet>
 #include <QTimer>
-#include <QVector4D>
 
 #include "holdsequence.h"
 #include "shopstate.h"
 
 class QAbstractButton;
-class QKeyEvent;
 class QScriptEngine;
-class QWindow;
 class frmMain;
 
 // The shop view's logic, without the view: stops, pauses, homes and starts,
@@ -38,7 +33,6 @@ public:
     ShopState state() const;
 
     // Hooks for frmMain
-    void watchJogButtons();                     // once they exist
     void rawLine(const QString &line);          // every line, before frmMain handles it
     void resetSent();                           // a soft reset is on its way
     void connectionChanged();                   // connected or disconnected
@@ -52,10 +46,14 @@ public:
     bool jobEnded() const { return jobEnded(m_stops); }
     bool jobEnded(int stops) const;             // since stops() was that
 
-    // Hooks for jogging
-    bool mayJog(const QVector4D &direction) const;      // asked right before a $J is sent
-    bool ownsJog() const { return m_ownsJog; }
-    int jogStops() const { return m_jogStops; }         // counts what ends a jog
+    // Hooks for the classic jog buttons and keyboard control, which do nothing while
+    // the shop view is open. If it was never open these change nothing
+    bool mayJog() const { return !m_active && !m_jogEnding; }   // asked right before a $J is sent
+    bool mayKeysJog() const { return !m_keysHeld; }
+    int switches() const { return m_switches; }     // counts opening and closing: held buttons are up
+    bool keepsKeyboardControl() const { return m_keyboardControl; }     // to be saved as on
+    bool keyboardControlLoaded(bool on);            // returns whether to switch it on
+    void keyboardControlTicked() { m_keyboardControl = false; }     // the user's choice counts again
 
     // Hooks for scripts
     void addScriptEngine(QScriptEngine *engine);
@@ -81,7 +79,6 @@ protected:
 private slots:
     void onTimer();
     void onSenderStateChanged(int state);
-    void onFocusWindowChanged(QWindow *window);
     void notify();
 
 private:
@@ -103,14 +100,10 @@ private:
     void keepChosenSystem();
     void endJob();
     void cutOff();
-    void ownJog();
-    void disownJog();
-    void keyChanged(const QKeyEvent *event);
-    void jogButtonChanged(QAbstractButton *button, bool pressed);
-    QVector4D heldDirection() const;
-    void jogStep();
-    void endJog();
+    void switchJogging();
+    QList<QAbstractButton*> jogButtons() const;
     void releaseJogButtons();
+    void endJog();
     void continueEndingJog();
     void addNotice(const QString &text);
 
@@ -163,22 +156,6 @@ private:
     // Stop and reset
     bool m_stopped = false;
     int m_stops = 0;
-    QHash<QObject*, QVector4D> m_jogDirections; // of the jog buttons
-    QSet<QObject*> m_heldButtons;               // down now
-    QSet<QObject*> m_jogButtons;                // and pressed since the last stop
-    bool m_ownsJog = false;
-    bool m_stepWaits = false;                   // pressed while a jog was ending
-    bool m_jogEnding = false;
-    int m_jogStops = 0;
-    int m_mouseStops = 0;                       // m_jogStops at the last mouse press
-    QHash<quint32, quint32> m_keyUps;           // when each key went up last
-    bool m_byKey = false;                       // the last input was a key, not the mouse
-    bool m_freshKey = false;                    // and it was not down already
-    quint32 m_keyUp = 0;                        // when that one went up last
-    qint64 m_focusTime;                         // when the window got the keyboard
-    bool m_mayBeDown = false;                   // a key or mouse button whose button is up
-    QObject *m_releasedButton = nullptr;        // the last one of m_jogButtons a key let go
-    quint32 m_releasedTime = 0;
     QList<QPointer<QScriptEngine>> m_engines;
     QList<QPointer<QScriptEngine>> m_stoppedEngines;
     bool m_resetAfterJog = false;
@@ -189,6 +166,14 @@ private:
     qint64 m_readyTime;
     Request m_request = NoRequest;
     qint64 m_requestTime = 0;                   // when it had to reset first
+
+    // Classic jog buttons and keyboard control
+    int m_switches = 0;
+    bool m_jogEnding = false;                   // one that was under way when the view was opened
+    bool m_keysHeld = false;                    // since the shop view was closed, for all we know
+    int m_quietTicks = 0;                       // of the timer, since a key event or a change of window
+    bool m_opened = false;                      // ever
+    bool m_keyboardControl = false;             // was on when the shop view switched it off
 };
 
 #endif // SHOPCONTROLLER_H

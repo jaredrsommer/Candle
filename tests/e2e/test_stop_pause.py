@@ -77,14 +77,15 @@ def install_with_plugin():
 
 
 class ShopTest(unittest.TestCase):
-    def candle(self, job="small.nc", prepare=True, speed=10, **options):
+    def candle(self, job="small.nc", prepare=True, speed=10, active=True, **options):
         candle = Candle(job=job, **options)
         candle.__enter__()
         self.addCleanup(candle.__exit__, None, None, None)
         if prepare:
             candle.prepare()
         candle.sim({"speed": speed})
-        candle.shop("activate")
+        if active:
+            candle.shop("activate")
         return candle
 
     def scripted(self, **options):
@@ -150,9 +151,6 @@ class ShopTest(unittest.TestCase):
         late = [line for line in candle.received()[count:]
                 if not re.fullmatch(r"\$[$#G]|S\d+", line) and line not in also]
         self.assertEqual(late, [])
-
-    # "jogStep" 0 is Candle's "Continuously": jogs as long as a button is held
-    held = {"jogStep": 0, "jogFeed": 3}
 
     def jogs(self, candle):
         return [line for line in candle.received() if line.startswith("$J")]
@@ -384,44 +382,6 @@ class Stop(ShopTest):
         self.assertMachineOff(candle)
         self.assertNotIn("ALARM", candle._log("sim"))
 
-    def holding_x(self):
-        candle = self.candle(speed=REAL, settings=self.held)
-        start = self.mpos(candle)[0]
-        candle.press("cmdXPlus")
-        candle.wait(lambda: self.mpos(candle)[0] > start + 5, what="the jog to move")
-        return candle
-
-    def assertStaysPut(self, candle, jogs):
-        self.assertTrue(self.screen(candle, "Stopped")["homed"])
-        where = self.mpos(candle)
-        time.sleep(1.5)
-        self.assertPos(self.mpos(candle), where)
-        self.assertEqual(len(self.jogs(candle)), jogs)
-
-    def test_jog_with_the_button_still_held(self):
-        candle = self.holding_x()
-        candle.shop("stop")
-        self.assertStaysPut(candle, 1)
-        candle.release("cmdXPlus")
-        self.assertStaysPut(candle, 1)      # and not back again
-        candle.press("cmdYPlus")            # the next press jogs as ever
-        candle.wait(lambda: len(self.jogs(candle)) == 2, what="the jog")
-        self.assertRegex(self.jogs(candle)[1], r"X0\.000Y\d")
-        candle.release("cmdYPlus")
-
-    def test_jog_while_it_changes_direction(self):
-        candle = self.holding_x()
-        cancels = self.bytes(candle).count(JOG_CANCEL)
-        candle.release("cmdXPlus")
-        candle.press("cmdYPlus")
-        # Candle waits for the first jog to end, to start the second
-        candle.wait(lambda: self.bytes(candle).count(JOG_CANCEL) > cancels, what="the cancel")
-        self.assertEqual(candle.sim({"get": "state"})["state"], "Jog")
-        candle.shop("stop")
-        self.assertStaysPut(candle, 1)
-        candle.release("cmdYPlus")
-        self.assertStaysPut(candle, 1)
-
     def test_jog_right_after_the_spindle_was_switched_on(self):
         # sooner than a status report can tell
         for line in ("M3 S500", "g90m03s500", "G1 F500 M4 S500", "(on) M 3 S500"):
@@ -487,71 +447,6 @@ class Stop(ShopTest):
         candle.shop("stop")
         self.screen(candle, "Stopped")
         self.assertEqual(self.bytes(candle).count(RESET), resets)
-
-    def step_jogs(self, stop=lambda candle: candle.shop("stop"), then="Stopped"):
-        """Two directions held in step mode when the machine is stopped."""
-        candle = self.candle(speed=SLOW, settings={"jogStep": 4, "jogFeed": 3})   # 5 mm
-        candle.press("cmdXPlus")
-        candle.press("cmdYPlus")
-        candle.wait(lambda: len(self.jogs(candle)) == 2, what="the jogs")
-        stop(candle)
-        self.screen(candle, then)
-        return candle, len(self.jogs(candle)), self.mpos(candle)
-
-    def assertJogsAgain(self, candle, jogs, where):
-        """Nothing until now; the next press of a button jogs as ever."""
-        time.sleep(1)
-        self.assertEqual(len(self.jogs(candle)), jogs, self.jogs(candle))
-        self.assertPos(self.mpos(candle), where)
-        candle.press("cmdXPlus")
-        candle.wait(lambda: len(self.jogs(candle)) == jogs + 1, what="a jog")
-        self.assertRegex(self.jogs(candle)[-1], r"X[1-9]\S*Y0\.000")
-        candle.release("cmdXPlus")
-
-    def test_step_jog_with_two_buttons_still_held(self):
-        candle, jogs, where = self.step_jogs()
-        candle.release("cmdXPlus")
-        candle.release("cmdYPlus")
-        self.assertJogsAgain(candle, jogs, where)
-
-    def test_a_fresh_press_with_a_stopped_button_still_held(self):
-        candle, jogs, _ = self.step_jogs()
-        candle.release("cmdXPlus")
-        candle.press("cmdXPlus")
-        candle.wait(lambda: len(self.jogs(candle)) == jogs + 1, what="a jog")
-        self.assertRegex(self.jogs(candle)[-1], r"X5\.000Y0\.000")     # only what was pressed
-        candle.release("cmdXPlus")
-        candle.release("cmdYPlus")
-        time.sleep(1)
-        self.assertEqual(len(self.jogs(candle)), jogs + 1)
-
-    def test_step_changed_while_the_buttons_are_held(self):
-        candle, jogs, where = self.step_jogs()
-        candle.tool("ui_set", objectName="cboJogStep", value="Continuously")
-        time.sleep(0.5)
-        candle.release("cmdXPlus")
-        time.sleep(0.5)
-        candle.release("cmdYPlus")
-        self.assertJogsAgain(candle, jogs, where)
-
-        candle = self.holding_x()               # and the other way round
-        candle.press("cmdYPlus")
-        candle.shop("stop")
-        self.screen(candle, "Stopped")
-        jogs, where = len(self.jogs(candle)), self.mpos(candle)
-        candle.tool("ui_set", objectName="cboJogStep", value="10")
-        candle.release("cmdXPlus")
-        candle.release("cmdYPlus")
-        self.assertJogsAgain(candle, jogs, where)
-
-    def test_step_jog_and_an_alarm(self):
-        candle, jogs, _ = self.step_jogs(lambda candle: candle.sim({"alarm": 1}), "Alarm")
-        candle.shop("home")
-        self.screen(candle, "Ready", 20)
-        where = self.mpos(candle)
-        candle.release("cmdXPlus")
-        candle.release("cmdYPlus")
-        self.assertJogsAgain(candle, jogs, where)
 
     def test_in_check_mode(self):
         candle = self.candle()
@@ -687,23 +582,28 @@ class Stop(ShopTest):
 
 
 class Jogs(ShopTest):
-    """After a stop of any kind only a fresh press of a button or key jogs."""
+    """The classic jog buttons and keys while the shop view is open, and after it.
+
+    Open, they send nothing. Closed again, only a fresh press jogs.
+    """
 
     KEYS = {"cmdXPlus": "KP_6", "cmdXMinus": "KP_4", "cmdYPlus": "KP_8", "cmdYMinus": "KP_2"}
-    HELD = {"one": ("cmdXPlus",), "two": ("cmdXPlus", "cmdYPlus"),
-            "opposite": ("cmdYPlus", "cmdYMinus")}
     CONTINUOUS = 0
     STEP = 6            # 100 mm
+    LET_GO = 3          # seconds without a key event, and Candle takes none for held
 
-    def jogging(self, mode, keys=False, active=True, speed=SLOW, **options):
+    # What happens between opening the shop view and letting go of the button or key
+    STEPS = {"close": ("close",),
+             "focus_click_close": ("focus", "click", "close"),
+             "focus_key_close": ("focus", "other_key", "close"),
+             "close_focus_click": ("close", "focus", "click"),
+             "close_focus_key": ("close", "focus", "other_key")}
+
+    def jogging(self, mode, keys=False, active=False, speed=SLOW, **options):
         candle = self.candle(settings={"jogStep": mode, "jogFeed": 3, "shortcuts": JOG_KEYS},
-                             **options)
-        # away from the ends of travel
-        candle.tool("gcode_send", command="G53 G0 X150 Y100", waitMs=0)
-        candle.wait(lambda: self.mpos(candle)[:2] == [150, 100], what="the middle")
+                             active=active, **options)
+        self.to_the_middle(candle)
         candle.sim({"speed": speed})
-        if not active:
-            candle.shop("deactivate")
         self.x = XInput(candle)
         self.addCleanup(self.x.__exit__)
         self.x.focus()
@@ -711,450 +611,425 @@ class Jogs(ShopTest):
         self.x.key("Num_Lock", False)
         self.keys = keys
         if keys:
-            candle.tool("ui_set", objectName="chkKeyboardControl", value=True)
-            candle.wait(lambda: candle._widget("chkKeyboardControl")["checked"], what="the keys")
+            self.tick(candle)
             time.sleep(0.3)
         return candle
+
+    def to_the_middle(self, candle):
+        """Away from the ends of travel."""
+        candle.tool("gcode_send", command="G53 G0 X150 Y100", waitMs=0)
+        candle.wait(lambda: self.mpos(candle)[:2] == [150, 100], what="the middle")
+
+    def tick(self, candle):
+        candle.tool("ui_set", objectName="chkKeyboardControl", value=True)
+
+    def ticked(self, candle):
+        return candle._widget("chkKeyboardControl")["checked"]
 
     def push(self, candle, button):
         if self.keys:
             self.x.key(self.KEYS[button], True)
         else:
-            candle.press(button)
+            self.x.point(button)
+            self.x.button(True)
 
-    def let_go(self, candle, button):
+    def let_go(self, button):
         if self.keys:
             self.x.key(self.KEYS[button], False)
         else:
-            candle.release(button)
+            self.x.button(False)
 
     def at_rest(self, candle):
-        candle.wait(lambda: candle.sim({"get": "state"})["state"] == "Idle", 20, "the jog to end")
+        candle.wait(lambda: candle.sim({"get": "state"})["state"] == "Idle", 10, "the jog to end")
 
-    def hold(self, candle, *buttons):
-        """Press them one after the other, each when the machine has reacted to the last."""
-        continuous = candle.text("cboJogStep") == "Continuously"
-        for number, button in enumerate(buttons, 1):
-            self.push(candle, button)
-            if {"cmdYPlus", "cmdYMinus"} <= set(buttons[:number]):  # adds up to nothing
-                candle.wait(lambda: not continuous or candle.sim(
-                    {"get": "state"})["state"] == "Idle", what="the jog to end")
-                time.sleep(0.5)
-            else:
-                candle.wait(lambda: len(self.jogs(candle)) == number, what="the jog line")
-        candle.wait(lambda: candle.state()["device"] == candle.sim({"get": "state"})["state"],
-                    what="a report")
-        return len(self.jogs(candle))
+    def hold(self, candle, button="cmdXPlus"):
+        jogs = len(self.jogs(candle))
+        self.push(candle, button)
+        candle.wait(lambda: len(self.jogs(candle)) > jogs, what="the jog line")
+        candle.wait(lambda: candle.state()["device"] == "Jog", what="a report")
+        return jogs + 1
 
     def assertNoJog(self, candle, jogs, seconds=0.5):
         time.sleep(seconds)
         self.assertEqual(self.jogs(candle)[jogs:], [])
-
-    def assertFreshPressJogs(self, candle, jogs, button="cmdXMinus", way=r"X-\d\S*Y0\.000"):
-        self.assertNoJog(candle, jogs)
-        self.at_rest(candle)
-        self.push(candle, button)
-        candle.wait(lambda: len(self.jogs(candle)) > jogs, what="a jog")
-        self.assertRegex(self.jogs(candle)[jogs], way)
-        candle.wait(lambda: candle.sim({"get": "state"})["state"] == "Jog", what="the jog")
-        self.let_go(candle, button)
-        time.sleep(0.5)
-        self.assertEqual(len(self.jogs(candle)), jogs + 1)
-
-    def ended(self, mode, held, keys, how):
-        candle = self.jogging(mode, keys)
-        jogs = self.hold(candle, *self.HELD[held])
-        self.assertGreater(jogs, 0)
-        buttons = list(self.HELD[held])
-
-        def stop():
-            candle.shop("stop")
-            self.screen(candle, "Stopped")
-
-        def classic_stop():
-            candle.click("cmdStop")
-            self.at_rest(candle)
-
-        def alarm():
-            candle.sim({"alarm": 1})
-            self.screen(candle, "Alarm")
-
-        first, *more = {"stop": (stop,), "alarm": (alarm,), "classic": (classic_stop,),
-                        "classic_stop": (classic_stop, stop),
-                        "stop_classic": (stop, classic_stop)}[how]
-        first()
-        self.assertNoJog(candle, jogs)
-        for button in buttons:
-            self.let_go(candle, button)
-            self.assertNoJog(candle, jogs)
-        for action in more:
-            action()
-            self.assertNoJog(candle, jogs)
-        if how == "alarm":
-            candle.shop("unlock")
-            self.screen(candle, "Ready")
-        self.assertFreshPressJogs(candle, jogs)
-
-    # --- the jog buttons and Candle's own Stop
-
-    def test_classic_stop_and_a_fresh_press_at_once(self):
-        for mode in (self.CONTINUOUS, self.STEP):
-            with self.subTest(mode):
-                candle = self.jogging(mode)
-                jogs = self.hold(candle, "cmdXPlus")
-                candle.click("cmdStop")
-                candle.release("cmdXPlus")
-                candle.press("cmdXMinus")
-                candle.wait(lambda: len(self.jogs(candle)) > jogs, what="a jog")
-                self.assertRegex(self.jogs(candle)[jogs], r"X-\d\S*Y0\.000")
-                time.sleep(1)
-                self.assertEqual(candle.sim({"get": "state"})["state"], "Jog")  # goes on
-                candle.release("cmdXMinus")
-
-    def test_classic_stop_before_the_controller_read_the_jog(self):
-        # a jog cancel overtakes the lines that wait to be read
-        candle = self.jogging(self.CONTINUOUS)
-        candle.tool("gcode_send", command="G4 P1", waitMs=0)
-        candle.press("cmdXPlus")
-        candle.wait(lambda: self.state_of_jog(candle), what="the jog line")
-        candle.click("cmdStop")
-        candle.release("cmdXPlus")
-        time.sleep(1.5)
         self.at_rest(candle)
         where = self.mpos(candle)
-        time.sleep(0.5)
+        time.sleep(0.1)
         self.assertPos(self.mpos(candle), where)
-        self.assertLess(where[0], 200)      # and not 300, the end of travel
 
-    def state_of_jog(self, candle):
-        return "$J=" in candle.text("txtConsole") or self.jogs(candle)
-
-    def test_released_while_it_changes_direction(self):
-        candle = self.jogging(self.CONTINUOUS)
-        jogs = self.hold(candle, "cmdXPlus")
-        cancels = self.bytes(candle).count(JOG_CANCEL)
-        candle.sim({"lag": 0.5})            # Candle waits that long for the jog to end
-        candle.release("cmdXPlus")
-        candle.press("cmdYPlus")
-        candle.wait(lambda: self.bytes(candle).count(JOG_CANCEL) > cancels, what="the cancel")
-        candle.release("cmdYPlus")
-        time.sleep(1)
-        candle.sim({"lag": 0})
-        self.assertNoJog(candle, jogs, 1)
-        self.assertFreshPressJogs(candle, jogs)
-
-    def test_sliding_off_the_button_and_back_is_no_fresh_press(self):
-        for mode in (self.CONTINUOUS, self.STEP):
-            for stop in ("shop", "cmdStop"):
-                with self.subTest(mode=mode, stop=stop):
-                    candle = self.jogging(mode)
-                    self.x.point("cmdXPlus")
-                    self.x.button(True)
-                    candle.wait(lambda: self.jogs(candle), what="the jog")
-                    if stop == "shop":
-                        candle.shop("stop")
-                        self.screen(candle, "Stopped")
-                    else:
-                        candle.click("cmdStop")
-                    self.x.point("cmdXPlus", dx=300)
-                    time.sleep(0.2)
-                    self.x.point("cmdXPlus")
-                    self.assertNoJog(candle, 1)
-                    self.x.button(False)
-                    self.assertNoJog(candle, 1)
-                    self.x.button(True)
-                    candle.wait(lambda: len(self.jogs(candle)) == 2, what="the next jog")
-                    self.x.button(False)
-
-    def test_a_repeating_key_is_no_fresh_press(self):
-        for mode in (self.CONTINUOUS, self.STEP):
-            with self.subTest(mode):
-                candle = self.jogging(mode, keys=True)
-                self.x.no_repeats()
-                jogs = self.hold(candle, "cmdXPlus")
-                self.x.repeat("KP_6", 0.01)
-                if mode == self.STEP:
-                    self.assertNoJog(candle, jogs)  # held all the time: one step
-                time.sleep(1)
-                self.assertEqual(candle.sim({"get": "state"})["state"], "Jog")
-                jogs = len(self.jogs(candle))
-                candle.shop("stop")
-                self.screen(candle, "Stopped")
-                self.x.repeat("KP_6", 0.3)
-                self.x.repeat("KP_6", 0.01)
-                self.assertNoJog(candle, jogs)
-                self.x.key("KP_6", False)
-                self.assertFreshPressJogs(candle, jogs)
-
-    def test_a_held_key_after_the_window_lost_the_keyboard(self):
-        for mode, stop in ((self.CONTINUOUS, True), (self.CONTINUOUS, False),
-                           (self.STEP, True), (self.STEP, False)):
-            with self.subTest(mode=mode, stop=stop):
-                candle = self.jogging(mode, keys=True)
-                self.x.no_repeats()
-                jogs = self.hold(candle, "cmdXPlus")
-                if stop:
-                    candle.shop("stop")
-                    self.screen(candle, "Stopped")
-                self.x.focus_elsewhere()
-                time.sleep(0.5)
-                self.at_rest(candle)
-                self.x.focus()
-                for gap in (0.3, 0.01, 1, 0.3):     # Qt takes most of these for real
-                    self.x.repeat("KP_6", gap)
-                    self.assertNoJog(candle, jogs)
-                self.x.key("KP_6", False)
-                self.assertNoJog(candle, jogs)
-                self.assertFreshPressJogs(candle, jogs, "cmdXPlus", r"X\d\S*Y0\.000")
-
-    def test_a_held_key_after_deactivation(self):
-        candle = self.jogging(self.CONTINUOUS, keys=True)
-        self.x.no_repeats()
-        jogs = self.hold(candle, "cmdXPlus")
-        candle.shop("stop")
-        self.screen(candle, "Stopped")
-        candle.shop("deactivate")
-        for gap in (0.3, 0.01, 0.3):
-            self.x.repeat("KP_6", gap)
-            self.assertNoJog(candle, jogs)
-        self.x.key("KP_6", False)
-        self.assertFreshPressJogs(candle, jogs)     # as the classic view does it
-
-    def test_a_key_held_since_before_the_deactivation(self):
-        candle = self.jogging(self.CONTINUOUS, keys=True)
-        self.x.no_repeats()
-        jogs = self.hold(candle, "cmdXPlus")
-        candle.shop("deactivate")
-        self.x.focus_elsewhere()
-        time.sleep(0.5)
-        self.at_rest(candle)
-        self.x.focus()
-        for gap in (0.3, 0.01, 0.3):
-            self.x.repeat("KP_6", gap)
-            self.assertNoJog(candle, jogs)
-        self.x.key("KP_6", False)
-        self.assertFreshPressJogs(candle, jogs)
-
-    def test_a_key_that_is_down_when_the_window_gets_the_keyboard(self):
-        # its repeat may come without the key going up before, as on Windows
-        candle = self.jogging(self.CONTINUOUS, keys=True)
-        self.x.no_repeats()
-        self.x.focus_elsewhere()
-        time.sleep(0.3)
-        self.x.focus(settle=0.1)
-        self.x.repeat("KP_6", 0.3, down_only=True)
-        self.assertNoJog(candle, 0, 1)
-        self.x.key("KP_6", True)
-        self.x.key("KP_6", False)
-        time.sleep(0.5)
-        self.assertFreshPressJogs(candle, len(self.jogs(candle)), "cmdXPlus", r"X\d\S*Y0\.000")
-
-    def test_a_key_that_was_up_too_shortly(self):
-        candle = self.jogging(self.CONTINUOUS, keys=True)
-        self.x.no_repeats()
-        jogs = self.hold(candle, "cmdXPlus")
-        candle.shop("stop")
-        self.screen(candle, "Stopped")
-        self.x.repeat("KP_6", 0.3, up=5)
+    def assertFreshPressJogs(self, candle, jogs, button="cmdXMinus", way=r"X-\d\S*Y0\.000"):
+        """One jog the right way, which ends with the release (a step: by itself)."""
         self.assertNoJog(candle, jogs)
-        self.x.repeat("KP_6", 0.3, up=60)       # nobody types faster
-        candle.wait(lambda: len(self.jogs(candle)) == jogs + 1, what="the jog")
+        if self.keys:
+            time.sleep(self.LET_GO)
+        self.hold(candle, button)
+        self.assertRegex(self.jogs(candle)[jogs], way)
+        self.let_go(button)
+        self.assertNoJog(candle, jogs + 1)
 
-    def right_click(self):
-        self.x.button(True, 3)
-        self.x.button(False, 3)
-        time.sleep(0.3)
+    def still_held(self, button="cmdXPlus", real=False):
+        """What a button or key that stays down goes on doing."""
+        if not self.keys:
+            self.x.point(button, dx=300)        # off the button and back on
+            time.sleep(0.1)
+            self.x.point(button)
+        elif real:
+            time.sleep(3)
+        else:
+            for gap in (0.3, 0.01, 0.3):        # Qt takes most of these for real presses
+                self.x.repeat(self.KEYS[button], gap)
 
-    def test_a_right_click_after_a_stop_is_no_fresh_press(self):
-        candle = self.jogging(self.CONTINUOUS)
-        self.x.point("cmdXPlus")
-        self.x.button(True)
-        candle.wait(lambda: self.jogs(candle), what="the jog")
-        candle.shop("stop")
-        self.screen(candle, "Stopped")
-        self.right_click()
-        self.x.point("cmdXPlus", dx=300)
-        time.sleep(0.3)
-        self.x.point("cmdXPlus")
-        self.assertNoJog(candle, 1)
-        self.x.button(False)
-        self.x.button(True)
-        candle.wait(lambda: len(self.jogs(candle)) == 2, what="the next jog")
-        self.x.button(False)
+    def step(self, candle, name):
+        if name == "close":
+            candle.shop("deactivate")
+        elif name == "focus":
+            self.x.focus_elsewhere()
+            time.sleep(0.5)
+            self.x.focus()
+        elif name == "other_key" or not self.keys:      # the mouse button is down already
+            self.x.key("Shift", True)
+            self.x.key("Shift", False)
+        else:
+            self.x.point("txtConsole")
+            self.x.button(True)
+            self.x.button(False)
 
-    def test_a_right_click_does_not_let_go(self):
-        candle = self.jogging(self.CONTINUOUS)
-        self.x.point("cmdXPlus")
-        self.x.button(True)
-        candle.wait(lambda: self.jogs(candle), what="the jog")
-        self.right_click()
-        candle.shop("deactivate")
-        time.sleep(0.5)
-        self.x.button(False)
-        self.at_rest(candle)
-        self.assertNoJog(candle, 1)
-
-    # --- a release that never comes
-
-    def missed(self, mode, lose, back):
-        """The key is let go where Candle does not see it."""
-        candle = self.jogging(mode, keys=True)
-        jogs = self.hold(candle, "cmdXPlus")
-        self.assertEqual(jogs, 1)
-        lose(candle)
-        candle.wait(lambda: candle.sim({"get": "state"})["state"] == "Idle", 3, "the jog to end")
-        self.x.key("KP_6", False)
-        self.assertNoJog(candle, 1)
-        back(candle)
-        self.assertFreshPressJogs(candle, 1)
-        self.at_rest(candle)
-        # the lost one works as well
-        self.assertFreshPressJogs(candle, 2, "cmdXPlus", r"X\d\S*Y0\.000")
-
-    def test_the_window_loses_the_keyboard(self):
-        for mode in (self.CONTINUOUS, self.STEP):
-            with self.subTest(mode):
-                self.missed(mode, lambda candle: self.x.focus_elsewhere(),
-                            lambda candle: self.x.focus())
-
-    def test_after_a_stop_the_window_loses_the_keyboard(self):
-        def lose(candle):
+    def held_through(self, mode, keys, how, steps, real=False):
+        """Held since before the shop view was opened, and let go after it was closed."""
+        candle = self.jogging(mode, keys)
+        if not real:
+            self.x.no_repeats()
+        jogs = self.hold(candle)
+        candle.shop("activate")
+        if how == "stop":
             candle.shop("stop")
             self.screen(candle, "Stopped")
-            self.x.focus_elsewhere()
-            time.sleep(0.3)
-        self.missed(self.CONTINUOUS, lose, lambda candle: self.x.focus())
+        elif how == "alarm":
+            candle.sim({"alarm": 1})
+            self.screen(candle, "Alarm")
+            candle.shop("unlock")
+            self.screen(candle, "Ready")
+        for step in steps:
+            self.step(candle, step)
+            if real:
+                self.still_held(real=True)
+                self.assertNoJog(candle, jogs)
+        self.still_held(real=real)
+        self.assertNoJog(candle, jogs)
+        if keys:
+            self.tick(candle)
+            self.still_held(real=real)
+            self.assertNoJog(candle, jogs)
+        self.let_go("cmdXPlus")
+        self.assertNoJog(candle, jogs, 1)       # nor back the other way
+        candle.sim({"speed": 10})
+        self.assertFreshPressJogs(candle, jogs)
+        self.assertFreshPressJogs(candle, jogs + 1, "cmdXPlus", r"X\d\S*Y0\.000")
 
-    def test_keyboard_control_is_switched_off(self):
-        def switch(on):
-            return lambda candle: candle.tool("ui_set", objectName="chkKeyboardControl", value=on)
-        for mode in (self.CONTINUOUS, self.STEP):
-            with self.subTest(mode):
-                self.missed(mode, switch(False), switch(True))
+    # --- while the shop view is open
 
-    def test_the_button_is_hidden(self):
-        def show(on):
-            def fold(candle):           # with the check box in the title of the panel
-                self.x.point("grpJog", corner=(8, 8))
-                self.x.button(True)
-                self.x.button(False)
-                candle.wait(lambda: candle._widget("widgetJog").get("visible", True) == on,
-                            what="the panel to fold")
-            return fold
-        for mode in (self.CONTINUOUS, self.STEP):
-            with self.subTest(mode):
-                self.missed(mode, show(False), show(True))
-
-    def test_the_button_is_disabled(self):
-        job = self.job("(nothing)")
-        for keys in (False, True):
-            with self.subTest(keys=keys):
-                candle = self.jogging(self.CONTINUOUS, keys, job=job)
-                self.hold(candle, "cmdXPlus")
-                candle.click("cmdFileSend")
-                self.at_rest(candle)
-                self.assertNoJog(candle, 1)
-
-    # --- changing between the views
-
-    def test_activated_with_a_jog_left_over(self):
-        # the classic view jogs with nothing held after its Stop and a release
-        candle = self.jogging(self.CONTINUOUS, active=False)
-        self.hold(candle, "cmdXPlus")
-        candle.click("cmdStop")
-        self.at_rest(candle)
-        candle.release("cmdXPlus")
-        candle.wait(lambda: len(self.jogs(candle)) == 2, what="the jog back")
-        candle.shop("activate")
-        candle.wait(lambda: candle.sim({"get": "state"})["state"] == "Idle", 3, "the jog to end")
-        self.assertFreshPressJogs(candle, 2)
-
-    def test_activated_while_a_button_is_held(self):
-        for stop in (False, True):
-            with self.subTest(stop=stop):
-                candle = self.jogging(self.CONTINUOUS, active=False)
-                self.hold(candle, "cmdXPlus")
-                candle.shop("activate")
-                self.at_rest(candle)
-                if stop:
-                    candle.shop("stop")
-                    self.screen(candle, "Stopped")
-                candle.release("cmdXPlus")
-                self.assertFreshPressJogs(candle, 1)
-
-    def test_deactivated_while_a_stopped_button_is_held(self):
-        for mode in (self.CONTINUOUS, self.STEP):
-            with self.subTest(mode):
-                candle = self.jogging(mode)
-                self.hold(candle, "cmdXPlus", "cmdYPlus")
-                jogs = len(self.jogs(candle))
+    def pressed_while_open(self, mode, keys):
+        candle = self.jogging(mode, keys, active=True)
+        self.x.no_repeats()
+        for end in ("release", "stop", "cmdStop", "close"):
+            self.push(candle, "cmdXPlus")
+            self.still_held()
+            self.assertNoJog(candle, 0)
+            if end == "stop":
                 candle.shop("stop")
                 self.screen(candle, "Stopped")
+            elif end == "cmdStop":
+                candle.click("cmdStop")
+            elif end == "close":
                 candle.shop("deactivate")
-                self.assertNoJog(candle, jogs)
-                candle.release("cmdXPlus")
-                self.assertNoJog(candle, jogs)
-                candle.release("cmdYPlus")
-                self.assertFreshPressJogs(candle, jogs)
+            self.still_held()
+            self.assertNoJog(candle, 0)
+            self.let_go("cmdXPlus")
+            self.assertNoJog(candle, 0)
+        if keys:
+            self.tick(candle)
+        self.assertFreshPressJogs(candle, 0)
 
-    def test_deactivated_while_it_changes_direction(self):
-        for held in (False, True):
-            with self.subTest(held=held):
+    def test_step_changed_while_open(self):
+        # the buttons are down and the other way of jogging starts to look at them
+        for mode, other in ((self.CONTINUOUS, "10"), (self.STEP, "Continuously")):
+            with self.subTest(mode):
+                candle = self.jogging(mode, active=True)
+                self.push(candle, "cmdXPlus")
+                candle.tool("ui_set", objectName="cboJogStep", value=other)
+                self.assertNoJog(candle, 0)
+                candle.shop("deactivate")
+                self.assertNoJog(candle, 0)
+                self.let_go("cmdXPlus")
+                self.assertFreshPressJogs(candle, 0)
+
+    # --- opening it while a jog is under way
+
+    def test_two_keys_held_through(self):
+        for mode in (self.CONTINUOUS, self.STEP):
+            with self.subTest(mode):
+                candle = self.jogging(mode, keys=True)
+                self.x.no_repeats()
+                self.hold(candle)
+                self.push(candle, "cmdYPlus")
+                candle.wait(lambda: len(self.jogs(candle)) == 2, what="the second jog")
+                candle.shop("activate")
+                self.assertNoJog(candle, 2)
+                candle.shop("deactivate")
+                self.tick(candle)
+                for button in ("cmdXPlus", "cmdYPlus"):
+                    self.let_go(button)
+                    self.assertNoJog(candle, 2)
+                self.assertFreshPressJogs(candle, 2)
+
+    def test_a_long_time_in_another_window(self):
+        # which gets the repeats of the held key, so Candle hears nothing of it
+        for mode in (self.CONTINUOUS, self.STEP):
+            with self.subTest(mode):
+                candle = self.jogging(mode, keys=True)
+                self.hold(candle)
+                candle.shop("activate")
+                candle.shop("deactivate")
+                self.tick(candle)
+                self.x.focus_elsewhere()
+                time.sleep(self.LET_GO + 1)
+                self.x.focus()
+                self.assertNoJog(candle, 1, self.LET_GO + 1)
+                self.let_go("cmdXPlus")
+                self.assertNoJog(candle, 1)
+                self.assertFreshPressJogs(candle, 1)
+
+    def test_opened_after_a_step_was_let_go(self):
+        # nothing is held any more, but the machine still moves
+        candle = self.jogging(self.STEP)
+        self.hold(candle)
+        self.let_go("cmdXPlus")
+        candle.shop("activate")
+        self.assertNoJog(candle, 1)
+        self.assertLess(self.mpos(candle)[0], 240)      # and not 250
+        candle.shop("deactivate")
+        self.assertFreshPressJogs(candle, 1)
+
+    def test_opened_before_the_controller_read_the_jog(self):
+        # a jog cancel overtakes the lines that wait to be read
+        for mode, held in ((self.CONTINUOUS, True), (self.STEP, True), (self.STEP, False)):
+            with self.subTest(mode=mode, held=held):
+                candle = self.jogging(mode)
+                candle.tool("gcode_send", command="G4 P4", waitMs=0)
+                self.push(candle, "cmdXPlus")
+                candle.wait(lambda: self.jogs(candle), what="the jog line")
+                if not held:
+                    self.let_go("cmdXPlus")
+                self.assertEqual(candle.sim({"get": "state"})["state"], "Idle")
+                candle.shop("activate")
+                time.sleep(2.5)                     # the G4 is over
+                self.assertNoJog(candle, 1)
+                self.assertLess(self.mpos(candle)[0], 200)
+
+    def test_opened_with_steps_in_the_queue(self):
+        candle = self.jogging(5)            # 10 mm
+        candle.tool("gcode_send", command="G4 P10", waitMs=0)
+        for _ in range(8):                  # more than the controller has room for
+            candle.press("cmdXPlus")
+            candle.release("cmdXPlus")
+        jogs = len(self.jogs(candle))
+        self.assertLess(jogs, 8)
+        candle.shop("activate")
+        time.sleep(5.5)                     # the G4 is over
+        self.assertNoJog(candle, jogs)
+        self.assertLess(self.mpos(candle)[0], 200)
+        self.assertNewJobRuns(candle, also=self.jogs(candle))
+
+    def test_opened_while_it_changes_direction(self):
+        # Candle waits for the first jog to end, to start the second
+        for closed in (False, True):
+            with self.subTest(closed=closed):
                 candle = self.jogging(self.CONTINUOUS)
-                jogs = self.hold(candle, "cmdXPlus")
+                candle.press("cmdXPlus")
+                candle.wait(lambda: self.jogs(candle), what="the jog")
+                candle.wait(lambda: candle.state()["device"] == "Jog", what="a report")
                 cancels = self.bytes(candle).count(JOG_CANCEL)
-                candle.sim({"lag": 0.5})        # Candle waits that long for the jog to end
+                candle.sim({"lag": 0.5})
                 candle.release("cmdXPlus")
                 candle.press("cmdYPlus")
                 candle.wait(lambda: self.bytes(candle).count(JOG_CANCEL) > cancels,
                             what="the cancel")
-                if not held:
-                    candle.release("cmdYPlus")
-                candle.shop("deactivate")
+                candle.shop("activate")
+                if closed:
+                    candle.shop("deactivate")
                 time.sleep(1)
                 candle.sim({"lag": 0})
-                if held:
-                    candle.wait(lambda: len(self.jogs(candle)) == jogs + 1, what="the jog")
-                    self.assertRegex(self.jogs(candle)[jogs], r"X0\.000Y\d")
-                    candle.release("cmdYPlus")
-                    self.at_rest(candle)
-                    jogs += 1
-                self.assertNoJog(candle, jogs, 1)
+                self.assertNoJog(candle, 1, 1)
+                if not closed:
+                    candle.shop("deactivate")
+                self.assertFreshPressJogs(candle, 1)
+
+    def test_stop_right_after_opening(self):
+        for mode in (self.CONTINUOUS, self.STEP):
+            with self.subTest(mode):
+                candle = self.jogging(mode)
+                self.hold(candle)
+                candle.shop("activate")
+                candle.shop("stop")
+                self.assertTrue(self.screen(candle, "Stopped")["homed"])
+                self.assertNoJog(candle, 1)
+                self.assertLess(self.mpos(candle)[0], 240)
+                self.let_go("cmdXPlus")
+                self.assertNoJog(candle, 1)
+                self.assertNewJobRuns(candle, also=self.jogs(candle))
+
+    # --- keyboard control
+
+    def test_keyboard_control_stays_off(self):
+        candle = self.jogging(self.CONTINUOUS, keys=True)
+        candle.shop("activate")
+        self.assertFalse(self.ticked(candle))
+        self.tick(candle)
+        self.assertFalse(self.ticked(candle))
+        self.assertNewJobRuns(candle)           # Candle restores it after a job
+        self.x.focus()                          # was in the message box
+        self.assertFalse(self.ticked(candle))
+        self.to_the_middle(candle)
+        candle.sim({"speed": SLOW})
+        candle.shop("deactivate")
+        self.assertFalse(self.ticked(candle))
+        self.x.key("KP_6", True)
+        self.x.key("KP_6", False)
+        self.assertNoJog(candle, 0)
+        self.assertFalse(self.ticked(candle))
+        self.tick(candle)
+        self.assertTrue(self.ticked(candle))
+        self.assertFreshPressJogs(candle, 0)
+        self.hold(candle)                       # and from then on without a wait
+        self.let_go("cmdXPlus")
+        self.assertNoJog(candle, 2)
+
+    def test_opened_during_a_job_of_the_classic_view(self):
+        candle = self.jogging(self.CONTINUOUS, keys=True, speed=10)
+        candle.click("cmdFileSend")
+        candle.shop("activate")
+        candle.wait(candle.message_boxes, 30, "the job to finish")
+        candle.dismiss()
+        self.assertFalse(self.ticked(candle))
+        candle.shop("deactivate")
+        candle.click("cmdCheck")                # updates the controls
+        time.sleep(0.5)
+        self.assertFalse(self.ticked(candle))
+
+    def saved_keyboard_control(self, candle):
+        """Close Candle as the user does, and look into its settings."""
+        candle.trigger("actFileExit")
+        candle._candle.wait(10)
+        with open(os.path.join(candle.dir, "xdg_config_home", "Candle", "Candle.conf"),
+                  encoding="latin-1") as f:
+            text = re.sub(r"\\(?:x([0-9a-f]{1,2})|(.))",
+                          lambda m: chr(int(m[1], 16)) if m[1] else {"0": "\0"}.get(m[2], m[2]),
+                          f.read())
+        values = re.findall("keyboardControl".encode("utf-16-be").decode("latin-1")
+                            + "\0\0\0\1\0(.)", text, re.S)      # a QVariant of a bool
+        self.assertEqual(len(values), 1)
+        return values[0] == "\1"
+
+    def test_the_choice_for_the_next_start_is_kept(self):
+        def nothing(candle): pass
+
+        def close(candle): candle.shop("deactivate")
+
+        def untick(candle):
+            close(candle)
+            self.tick(candle)
+            candle.tool("ui_set", objectName="chkKeyboardControl", value=False)
+
+        for before, then, saved in ((True, nothing, True), (True, close, True),
+                                    (True, untick, False), (False, nothing, False),
+                                    (False, self.tick, False)):
+            with self.subTest(before=before, then=then.__name__):
+                candle = self.jogging(self.CONTINUOUS, keys=before)
+                candle.shop("activate")
+                then(candle)
+                self.assertEqual(self.saved_keyboard_control(candle), saved)
+
+    def test_the_space_bar_held_on_a_jog_button(self):
+        candle = self.jogging(self.CONTINUOUS)
+        self.x.no_repeats()
+        for _ in range(2):                      # folds the panel and unfolds it
+            self.x.point("grpJog", corner=(8, 8))
+            self.x.button(True)
+            self.x.button(False)
+            time.sleep(0.3)
+        for _ in range(2):
+            self.x.key("Tab", True)
+            self.x.key("Tab", False)
+        self.x.key("space", True)
+        candle.wait(lambda: self.jogs(candle), what="the jog")
+        self.assertRegex(self.jogs(candle)[0], r"X\d\S*Y0\.000")
+        candle.shop("activate")
+        self.x.repeat("space", 0.3)
+        self.assertNoJog(candle, 1)
+        candle.shop("deactivate")
+        for gap in (0.3, 0.01, 0.3):
+            self.x.repeat("space", gap)
+            self.assertNoJog(candle, 1)
+        self.x.key("space", False)
+        self.assertNoJog(candle, 1, self.LET_GO)
+        self.x.key("space", True)
+        candle.wait(lambda: len(self.jogs(candle)) == 2, what="a jog")
+        self.x.key("space", False)
+        self.assertNoJog(candle, 2)
+
+    # --- the shop view was never opened
 
     def test_the_classic_view_is_left_as_it_was(self):
         # its own Stop and a release start a jog the other way; not decided yet
-        candle = self.jogging(self.CONTINUOUS, active=False)
-        self.hold(candle, "cmdXPlus")
+        candle = self.jogging(self.CONTINUOUS)
+        self.hold(candle)
         candle.click("cmdStop")
-        self.at_rest(candle)
         self.assertNoJog(candle, 1)
-        candle.release("cmdXPlus")
+        self.let_go("cmdXPlus")
         candle.wait(lambda: len(self.jogs(candle)) == 2, what="the jog back")
         self.assertRegex(self.jogs(candle)[1], r"X-\d\S*Y0\.000")
 
+    def test_a_held_key_in_the_classic_view(self):
+        # jogs as soon as keyboard control is on, and is not waited for
+        candle = self.jogging(self.STEP)
+        self.keys = True
+        self.x.no_repeats()
+        self.x.key("KP_6", True)
+        self.assertNoJog(candle, 0)
+        self.tick(candle)
+        self.x.repeat("KP_6", 0.3)
+        candle.wait(lambda: self.jogs(candle), what="the jog")
+
     def test_two_steps_and_a_release(self):
-        # unchanged while the shop view is active: a release steps what is left
-        for active in (False, True):
-            with self.subTest(active=active):
-                candle = self.jogging(4, active=active)     # 5 mm
-                self.hold(candle, "cmdXPlus", "cmdYPlus")
-                candle.release("cmdXPlus")
-                candle.wait(lambda: len(self.jogs(candle)) == 3, what="the third step")
-                candle.release("cmdYPlus")
-                time.sleep(0.5)
-                self.assertEqual([re.sub("Z.*", "", l) for l in self.jogs(candle)], [
-                    "$J=G21G91X5.000Y0.000", "$J=G21G91X5.000Y5.000", "$J=G21G91X0.000Y5.000"])
+        # a release steps what is left
+        candle = self.jogging(4)                # 5 mm
+        candle.press("cmdXPlus")
+        candle.press("cmdYPlus")
+        candle.release("cmdXPlus")
+        candle.wait(lambda: len(self.jogs(candle)) == 3, what="the third step")
+        candle.release("cmdYPlus")
+        time.sleep(0.5)
+        self.assertEqual([re.sub("Z.*", "", l) for l in self.jogs(candle)], [
+            "$J=G21G91X5.000Y0.000", "$J=G21G91X5.000Y5.000", "$J=G21G91X0.000Y5.000"])
 
 
 def _add_jog_tests():
-    for name, mode in (("continuous", Jogs.CONTINUOUS), ("step", Jogs.STEP)):
-        for held in Jogs.HELD:
-            for keys in (False, True):
-                for how in ("stop", "alarm", "classic", "classic_stop", "stop_classic"):
-                    def test(self, args=(mode, held, keys, how)):
-                        self.ended(*args)
-                    test.__name__ = f"test_{name}_{held}_{'keys' if keys else 'mouse'}_{how}"
-                    setattr(Jogs, test.__name__, test)
+    def add(name, method, *args, **options):
+        def test(self):
+            getattr(self, method)(*args, **options)
+        test.__name__ = f"test_{name}"
+        setattr(Jogs, test.__name__, test)
+
+    for mode_name, mode in (("continuous", Jogs.CONTINUOUS), ("step", Jogs.STEP)):
+        for keys in (False, True):
+            name = f"{mode_name}_{'keys' if keys else 'mouse'}"
+            add(f"{name}_pressed_while_open", "pressed_while_open", mode, keys)
+            for order, steps in Jogs.STEPS.items():
+                for how in ("open", "stop", "alarm"):
+                    add(f"{name}_held_{how}_{order}", "held_through", mode, keys, how, steps)
+        for order, steps in Jogs.STEPS.items():     # as the X server itself repeats
+            add(f"{mode_name}_repeats_held_stop_{order}", "held_through", mode, True, "stop",
+                steps, real=True)
 
 
 _add_jog_tests()
@@ -1795,20 +1670,6 @@ class Alarms(ShopTest):
         candle.shop("home")
         self.screen(candle, "Ready", 20)
         self.assertNewJobRuns(candle, also=("$H",))
-
-    def test_an_alarm_while_a_jog_button_is_held(self):
-        candle = self.candle(settings=self.held)
-        candle.press("cmdXPlus")
-        candle.wait(lambda: candle.state()["device"] == "Jog", what="the jog")
-        candle.sim({"alarm": 1})
-        self.screen(candle, "Alarm")
-        candle.release("cmdXPlus")
-        candle.shop("home")
-        self.screen(candle, "Ready", 20)
-        where = self.mpos(candle)
-        time.sleep(1)
-        self.assertPos(self.mpos(candle), where)
-        self.assertEqual(len([l for l in candle.received() if l.startswith("$J")]), 1)
 
     def test_an_alarm_that_restarts_the_controller(self):
         candle = self.alarmed(9)
