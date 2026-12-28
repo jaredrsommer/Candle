@@ -68,6 +68,15 @@ bool mayTravel(const QString &words)
     return !words.startsWith('$') && mayMove(words) && !still.match(words).hasMatch();
 }
 
+// Whether a command is one line that words() leaves nothing out of. Grbl gets the raw text:
+// a line ends in a comment too, and a real-time character counts anywhere. What Latin-1
+// does not have is sent as "?"
+bool isPlain(const QString &command)
+{
+    static const QRegularExpression plain("\\A[^\\x00-\\x08\\x0A-\\x1F\\x7F-\\x{FFFF}!?~();]*(\\r\\n|\\r|\\n)?\\z");
+    return plain.match(command).hasMatch();
+}
+
 // Whether a line, from words(), does nothing but turn the spindle or the coolant off
 bool turnsOff(const QString &words)
 {
@@ -476,7 +485,8 @@ bool ShopController::takesCommand(const QString &command)
     if (!isOpeningFile()) return true;
 
     const QString line = words(command);
-    if (line.startsWith('$') ? line.contains(still) : !mayMove(line) || turnsOff(line)) return true;
+    if (isPlain(command)
+            && (line.startsWith('$') ? line.contains(still) : !mayMove(line) || turnsOff(line))) return true;
 
     if (line == "$H") m_main->m_homing = false;
     m_main->ui->txtConsole->appendPlainText(tr("Not sent while a file is being opened: %1").arg(command));
@@ -533,8 +543,9 @@ bool ShopController::takesRuntimeCommand(const QString &command) const
     // Until a stop is over nothing may release the machine. A reset may come
     // from anywhere: the emergency button is a script too
     static const QRegularExpression starts("[~A-Za-z$]");
-    return (!stopping() && !(isOpeningFile() && command.contains(starts) && !turnsOff(words(command))))
-        || command == "\x18";
+    const bool refused = isOpeningFile() && command.contains(starts)
+        && !(isPlain(command) && turnsOff(words(command)));
+    return (!stopping() && !refused) || command == "\x18";
 }
 
 void ShopController::runtimeCommandSent(const QString &command)
