@@ -434,6 +434,21 @@ class Stop(ShopTest):
                 candle.sim({"lag": 0})
                 self.assertMachineOff(candle)
 
+    def test_jog_after_a_script_switched_the_spindle_on(self):
+        # the second one goes past Candle's list of commands
+        for send in ("sendCommands('M3 S500')", "sendRuntimeCommand('m3 s500\\n')"):
+            with self.subTest(send):
+                candle = self.scripted(speed=SLOW)
+                candle.sim({"lag": 0.4})
+                self.run_script(candle, f"app.device.{send};"
+                                        "app.device.sendCommand('$J=G91X100F1000');")
+                candle.wait(lambda: candle.sim({"get": "state"})["state"] == "Jog", what="the jog")
+                self.assertEqual(candle.sim({"get": "spindle"})["spindle"], 500)
+                candle.shop("stop")
+                self.assertTrue(self.screen(candle, "Stopped")["homed"])
+                candle.sim({"lag": 0})
+                self.assertMachineOff(candle)
+
     def test_jog_before_a_report_after_the_spindle_was_switched_on(self):
         candle = self.candle(speed=SLOW, settings={"queryStateTime": 1500})
         for _ in range(5):
