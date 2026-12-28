@@ -717,6 +717,9 @@ class Server(unittest.TestCase):
         self.assertEqual(line(), "ok")
         control({"mute": True})
         write(b"G92 X1\n")                     # obeyed, not answered
+        deadline = time.monotonic() + 5         # the two ports are not in step
+        while len(control({"get": "received"})["received"]) < 2 and time.monotonic() < deadline:
+            time.sleep(0.01)
         self.assertEqual(control({"get": "received"})["received"], ["$H", "G92 X1"])
         control({"mute": False})
         self.assertNotEqual(control({"get": "mpos"})["mpos"], [0, 0, 0])
