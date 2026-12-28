@@ -21,6 +21,16 @@ const int SETTLETIME = 3000;        // and gets no answer if it takes longer tha
 
 const qint64 LONGAGO = -1000000;
 
+// Whether the machine may move because of a line. Candle itself sends spindle
+// speeds now and then, also with the machine at rest
+bool mayMove(const QString &command)
+{
+    static const QRegularExpression speed("^\\s*S[\\d.]+\\s*$", QRegularExpression::CaseInsensitiveOption);
+
+    if (command.startsWith("$J", Qt::CaseInsensitive)) return true;
+    return !command.startsWith('$') && !command.startsWith('[') && !speed.match(command).hasMatch();
+}
+
 }
 
 ShopController::ShopController(frmMain *mainWindow) :
@@ -330,8 +340,10 @@ void ShopController::answerLine(bool ok)
         return;
     }
 
-    m_moveAnswered = true;
-    m_idleReports = 0;
+    if (mayMove(command)) {
+        m_moveAnswered = true;
+        m_idleReports = 0;
+    }
     if (!ok) return;
 
     // Read from the answered lines: the $G of once a second comes too late
@@ -585,8 +597,7 @@ bool ShopController::isJogPending() const
 bool ShopController::isMovePending() const
 {
     foreach (const CommandAttributes &ca, m_main->m_commands)
-        if (ca.command.startsWith("$J", Qt::CaseInsensitive)
-                || !(ca.command.startsWith('$') || ca.command.startsWith('['))) return true;
+        if (mayMove(ca.command)) return true;
     return false;
 }
 

@@ -800,6 +800,18 @@ class Homed(ShopTest):
             candle.click("cmdReset")
             candle.wait(lambda: not self.homed(candle), what="homed to be cleared")
 
+    def test_a_reset_just_after_a_spindle_speed(self):
+        # which Candle sends by itself, with the machine at rest
+        with Candle() as candle:
+            candle.home()
+            candle.wait(lambda: candle.received()[-1] != "$#", what="the timer")
+            candle.sim({"mute": True})      # no status report in between
+            count = len(candle.received())
+            candle.tool("gcode_send", command="S500", waitMs=0)
+            candle.wait(lambda: "S500" in candle.received()[count:], what="S500")
+            candle.click("cmdReset")
+            self.assertTrue(self.homed(candle))
+
     def test_an_alarm_clears_it(self):
         with Candle() as candle:
             candle.home()
