@@ -199,6 +199,19 @@ void frmMain::waitForShopLoad(QProgressDialog &progress, const std::shared_ptr<s
     }
 }
 
+// Aborted. Part of a program must not be started
+void frmMain::dropShopLoad()
+{
+    if (!isShopViewOpen()) return;
+
+    m_viewParser.reset();
+    m_programModel.data().clear();
+    m_programModel.setSource(QSharedPointer<ProgramSource>());
+    m_programFileName.clear();
+    m_fileChanged = false;
+    m_shop->programDropped();
+}
+
 void frmMain::endShopLoad()
 {
     if (!isShopViewOpen()) return;

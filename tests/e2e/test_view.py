@@ -1015,6 +1015,20 @@ class BigFile(ViewTest):
         self.assertMain(candle, "Start")
         self.assertIn(PATH, self.background(candle)[1])
 
+    def test_an_aborted_file(self):
+        candle = self.view()
+        self.opening(candle, self.arcs(100000))
+        candle.tool("ui_click", text="Abort")
+        self.opened(candle)
+        self.assertMain(candle, "Start", False)
+        self.assertEqual(candle.text("shopFile"), "No file open")
+        self.assertIn("not opened", candle.text("shopNotice"))
+        self.assertEqual(candle.state()["program"]["fileName"], "")
+        candle.load("g55.nc")
+        self.assertMain(candle, "Start")
+        self.assertEqual(candle.text("shopFile"), "g55.nc")
+        self.assertFalse(candle.visible("shopNotice"))
+
     def test_candle_stays_while_a_file_is_opened(self):
         candle = self.view()
         self.opening(candle, self.arcs(100000))
@@ -1022,6 +1036,16 @@ class BigFile(ViewTest):
         self.opened(candle)
         self.assertMain(candle, "Start")
         candle.restart()
+
+    def test_an_aborted_file_in_the_classic_view(self):
+        candle = self.candle(active=False)
+        path = self.big(400000)
+        self.opening(candle, path)
+        candle.tool("ui_click", text="Abort")
+        self.opened(candle)
+        program = candle.state()["program"]
+        self.assertEqual(program["fileName"], path)
+        self.assertLess(program["lineCount"], 400000)
 
     def test_stop_works_while_a_file_is_opened(self):
         candle = self.ready_view()

@@ -442,6 +442,7 @@ void ShopController::settingsReceived()
 
 void ShopController::programLoading()
 {
+    m_dropped = false;
     if (m_active) {
         // What was wanted before must not start in the middle
         m_request = NoRequest;
@@ -449,6 +450,11 @@ void ShopController::programLoading()
         m_goTo = NotGoing;
     }
     notify();
+}
+
+void ShopController::programDropped()
+{
+    m_dropped = true;
 }
 
 bool ShopController::takesFile() const
@@ -1483,6 +1489,7 @@ ShopState ShopController::state() const
     s.jogSpeed = m_jogSpeed;
     s.alarm = m_alarm;
     s.notice = m_notice;
+    if (m_dropped) s.notice = (tr("The file was not opened: it was aborted.") + ' ' + m_notice).trimmed();
     s.coordinateSystem = m_restoreSystem.isEmpty() ? m_coordinateSystem : m_restoreSystem;
 
     s.stale = isStale();

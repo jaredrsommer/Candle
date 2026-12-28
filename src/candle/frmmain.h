@@ -490,6 +490,7 @@ private:
     void beginShopLoad(QProgressDialog &progress);
     void waitForShopLoad(QProgressDialog &progress, const std::shared_ptr<std::atomic<bool>> &cancel,
         const std::atomic_int &rowsLoaded);
+    void dropShopLoad();
     void endShopLoad();
     void finishShopLoad();
     void hideFloatingDocks();

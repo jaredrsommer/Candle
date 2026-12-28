@@ -41,6 +41,7 @@ public:
     void connectionChanged();                   // connected or disconnected
     void settingsReceived();                    // the answer to $$ was stored
     void programLoading();                      // a file is being opened
+    void programDropped();                      // opening it was aborted
     void programLoaded();
     // While a file is opened in the shop view nothing may start to move. It takes a while,
     // and Candle goes on with events. In the classic view these change nothing
@@ -232,6 +233,7 @@ private:
     QString m_uncheckedSystem;                  // from before check mode
     bool m_uncheckedZero = false;
     QString m_notice;
+    bool m_dropped = false;                     // no file is open, as it was aborted
 
     // Stop and reset
     bool m_stopped = false;

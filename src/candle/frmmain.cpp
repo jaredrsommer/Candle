@@ -5265,6 +5265,7 @@ void frmMain::loadFileLines(QSharedPointer<LoadSource> lines, int lineCount)
     m_updateParserFuture.waitForFinished();
     progress.close();
 
+    if (cancel->load()) dropShopLoad();
     finishProgramLoad(headerState);
 }
 
@@ -5333,6 +5334,7 @@ void frmMain::loadFileLinesStream(std::function<bool(QString &, int &, int &)> n
 
     QtConcurrent::run([=] { delete gp; });
 
+    if (cancel->load()) dropShopLoad();
     finishProgramLoad(headerState);
 }
 
