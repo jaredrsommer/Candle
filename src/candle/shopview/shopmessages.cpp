@@ -177,7 +177,10 @@ int ShopController::waitingLine() const
             || m_main->m_senderState == frmMain::SenderStopped || m_main->m_commands.isEmpty()) return 0;
 
     const CommandAttributes &first = m_main->m_commands.first();
-    return first.tableIndex > -1 && codeOf(first.command).contains(stop) ? first.tableIndex + 1 : 0;
+    if (!codeOf(first.command).contains(stop)) return 0;
+    if (first.tableIndex > -1) return first.tableIndex + 1;
+    // Of the tool change commands of the settings
+    return m_main->m_senderState == frmMain::SenderChangingTool ? TOOLCOMMANDS : 0;
 }
 
 // For every report
@@ -202,8 +205,8 @@ QString ShopController::waitingComment(int line) const
         return m_main->m_currentModel->data(m_main->m_currentModel->index(row, 1)).toString();
     };
 
-    QStringList comments(commentOf(text(line - 1)));
-    if (comments.first().isEmpty()) {
+    QStringList comments(commentOf(line == TOOLCOMMANDS ? m_main->m_commands.first().command : text(line - 1)));
+    if (comments.first().isEmpty() && line > 0) {
         comments.clear();
         for (int row = line - 2; row >= 0 && comments.count() <= COMMENTLINES; row--) {
             // Of a nested one, Grbl still sees the last bracket

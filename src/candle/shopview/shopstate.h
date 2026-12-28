@@ -46,7 +46,9 @@ struct ShopState
     int alarm = 0;              // Grbl's code, 0 for none
     Panel panel = NoPanel;
     QString errors;             // refused lines, as frmMain lists them
-    int waitingLine = 0;        // of the M0
+    bool leftRunning = false;   // by a lost connection, with the spindle on or moving
+    bool doorOpen = false;      // the safety door
+    int waitingLine = 0;        // of the M0; -1 for one of the tool change commands
     QString waitingComment;     // what the program says about it
     bool spindleTurns = false;  // during that
     bool spindleMayTurn = false;
@@ -55,7 +57,8 @@ struct ShopState
     QString messageTitle, messageText;
     bool job = false;           // a program is being sent, whatever else goes on
     int line = 0, lines = 0;
-    QTime elapsed, remaining;
+    QTime elapsed;
+    int remaining = -1;         // seconds for the lines that are left. -1: not known
     bool sizeKnown = false;     // the controller told the machine's travel
     bool limitsKnown = false;   // homed and the size is known: go to zero and raise Z work
     QString fit;                // whether the program stays within the travel, or why nobody knows

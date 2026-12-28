@@ -91,6 +91,10 @@ def xyz(values):
     return ",".join(f"{v + 0.0:.3f}" for v in values)
 
 
+class CardLine(str):
+    """A line of a job on the SD card: nobody gets an answer to it."""
+
+
 class GrblModel:
     def __init__(self, settings, home_sign=(-1, -1, -1), accept_m6=False):
         self.wco_every = 1          # reports; 10 to 30 in Grbl
@@ -109,6 +113,7 @@ class GrblModel:
         self._g28 = [0.0, 0.0, 0.0]
         self._g30 = [0.0, 0.0, 0.0]
         self._alarm = bool(self._setting(22))
+        self._door = False          # open
         self._out = []
         self._reset()
 
@@ -182,6 +187,21 @@ class GrblModel:
             self._out += [BANNER, MSG_UNLOCK]
         return self._out
 
+    def set_door(self, is_open):
+        """The switch of the safety door. Closed again, "~" goes on."""
+        self._out = []
+        self._door = is_open
+        if is_open:
+            self._open_door()
+        return self._out
+
+    def run_from_card(self, name, lines):
+        """As some firmware can. It says so in its status reports."""
+        self._out = []
+        self._card = (name, [CardLine(line) for line in lines], len(lines))
+        self._pump()
+        return self._out
+
     def restart(self):
         """Lose power and start again; the machine stays where it is."""
         self._out = []
@@ -198,10 +218,14 @@ class GrblModel:
     def state(self):
         if self._busy == "home":
             return "Home"
+        if self._sleeping:
+            return "Sleep"
         if self._alarm:
             return "Alarm"
         if self._check:
             return "Check"
+        if self._stopping == "door":
+            return "Door:2" if not self._held() else "Door:1" if self._door else "Door:0"
         if self._stopping in ("hold", "soft"):
             return "Hold:0" if self._held() else "Hold:1"
         if self._planner:
@@ -212,7 +236,8 @@ class GrblModel:
     def spindle(self):
         """Actual spindle output in rpm."""
         laser_hold = self._setting(32) and self._stopping == "hold" and self._held()
-        if (self._critical or self._spindle_mode == 5 or self._spindle_stopped
+        door = self._stopping == "door" and self._held()
+        if (self._critical or self._spindle_mode == 5 or self._spindle_stopped or door
                 or laser_hold or not self._speed):
             return 0.0
         rpm = self._speed * self._ov["s"] / 100
@@ -243,12 +268,15 @@ class GrblModel:
         self._dwelled = self._check = self._critical = False
         self._rebooted = True
         self._spindle_stopped = self._report_due = False
+        self._card, self._sleeping = None, False
         self._stop_dead()
+        if self._door and not self._alarm:
+            self._stopping = "door"
 
     def _stop_dead(self):
         self._planner = []
         self._s = self._v = 0.0
-        self._stopping = None          # "hold", "cancel" or "soft"
+        self._stopping = None          # "hold", "cancel", "soft" or "door"
         self._halting = False          # a stop asked of queued moves, until step()
         self._pos = self.mpos[:]       # parser position, machine coordinates
 
@@ -259,6 +287,15 @@ class GrblModel:
         """Start a hold, jog cancel or soft limit stop."""
         self._stopping = how
         self._halting = bool(self._planner)
+
+    def _open_door(self):
+        if self._alarm or self._check or self._sleeping or self._busy == "home":
+            return
+        jogging = self._planner and self._planner[0].kind == "jog"
+        if jogging:                     # that one is not taken up again
+            self._planner = self._planner[:1]
+            self._planner[0].cancelled = True
+        self._stop("door")
 
     def _stop_reached(self):
         """Time is passing: let a requested stop complete if nothing moves."""
@@ -291,7 +328,9 @@ class GrblModel:
             self.marks.append([b, len(self.received)])
         if b == 0x18:
             self._soft_reset()
-        elif self._critical:
+        elif b == ord("?") and self._sleeping:
+            self._report()
+        elif self._critical or self._sleeping:
             return
         elif b == ord("?"):
             if self._busy == "home":    # answered when homing has finished
@@ -303,13 +342,20 @@ class GrblModel:
                 jogging = self._planner and self._planner[0].kind == "jog"
                 self._stop("cancel" if jogging else "hold")
         elif b == ord("~"):
-            if self._stopping == "hold" and self._held():
+            if self._stopping == "door" and self._held() and not self._door:
+                if self._planner and getattr(self._planner[0], "cancelled", False):
+                    self._stop_dead()
+                self._stopping = None
+                self._pump()
+            elif self._stopping == "hold" and self._held():
                 self._stopping = None
                 self._spindle_stopped = False
                 self._pump()
         elif b == 0x85:
             if self.state == "Jog" and not self._stopping:
                 self._stop("cancel")
+        elif b == 0x84:
+            self._open_door()
         elif b == 0x9E:
             if self.state == "Hold:0" and self._spindle_mode != 5:
                 self._spindle_stopped = not self._spindle_stopped
@@ -323,6 +369,7 @@ class GrblModel:
 
     def _soft_reset(self):
         homing = self._busy == "home"
+        self._alarm = self._alarm or self._sleeping
         moving = bool(self._planner) and not self._held()
         if homing or moving:            # position may be lost
             self._out.append("ALARM:6" if homing else "ALARM:3")
@@ -346,7 +393,9 @@ class GrblModel:
             f"|Bf:{PLANNER_SIZE - len(self._planner)},{RX_BUFFER_SIZE - self._rx_used()}"
             f"|FS:{self._v * 60:.0f},{self.spindle:.0f}{wco}"
             f"|Ov:{self._ov['f']},{self._ov['r']},{self._ov['s']}"
-            + (f"|A:{accessories}" if accessories else "") + ">")
+            + (f"|A:{accessories}" if accessories else "")
+            + (f"|SD:{100 - 100 * len(self._card[1]) / self._card[2]:.2f},{self._card[0]}"
+               if self._card else "") + ">")
 
     # --- motion -----------------------------------------------------------
 
@@ -431,9 +480,12 @@ class GrblModel:
 
     # --- line execution ---------------------------------------------------
 
+    def _answer(self, text):
+        if not isinstance(self._rx.pop(0), CardLine):
+            self._out.append(text)
+
     def _finish(self):
-        self._rx.pop(0)
-        self._out.append("ok")
+        self._answer("ok")
 
     def _timer_done(self):
         if self._busy == "dwell":
@@ -465,7 +517,14 @@ class GrblModel:
             elif self._busy == "pause" and not self._stopping:
                 self._busy = None
                 self._finish()
-            elif self._busy or self._stopping or not self._rx:
+            elif self._busy or self._stopping or self._sleeping:
+                return
+            elif not self._rx:
+                if self._card and self._card[1] and len(self._planner) < PLANNER_SIZE:
+                    self._rx.append(self._card[1].pop(0))
+                    continue
+                if self._card and not self._card[1] and not self._planner:
+                    self._card = None
                 return
             elif self._waiting_jog:     # already parsed: queue it as it was
                 if len(self._planner) >= PLANNER_SIZE:
@@ -480,8 +539,7 @@ class GrblModel:
                     return
                 if result == BUSY:
                     continue
-                self._rx.pop(0)
-                self._out.append(f"error:{result}" if result else "ok")
+                self._answer(f"error:{result}" if result else "ok")
 
     def _execute(self, raw):
         if self.error_on is not None and self.error_on in raw:
@@ -541,6 +599,13 @@ class GrblModel:
             return 0
         if self.state not in ("Idle", "Alarm"):
             return ERR_IDLE
+        if line == "$SLP":
+            out.append("[MSG:Sleeping]")
+            self._finish()
+            self._stop_dead()
+            self._spindle_mode, self._coolant = 5, set()
+            self._sleeping = True
+            return SILENT
         if line == "$#":
             names = [f"G{n}" for n in range(54, 60)] + ["G28", "G30", "G92"]
             values = self._coords + [self._g28, self._g30, self._g92]

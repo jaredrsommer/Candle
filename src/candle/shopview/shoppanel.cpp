@@ -27,7 +27,9 @@ ShopPanel::ShopPanel(QWidget *parent) : QFrame(parent)
     m_title->setObjectName("shopPanelTitle");
     m_text = new QLabel;
     m_text->setObjectName("shopPanelText");
-    foreach (QLabel *label, QList<QLabel*>() << m_title << m_text) {
+    m_spindle = new QLabel;
+    m_spindle->setObjectName("shopPanelSpindle");
+    foreach (QLabel *label, QList<QLabel*>() << m_title << m_spindle << m_text) {
         label->setTextFormat(Qt::PlainText);
         label->setWordWrap(true);
     }
@@ -54,6 +56,7 @@ ShopPanel::ShopPanel(QWidget *parent) : QFrame(parent)
     column->setContentsMargins(20, 16, 20, 16);
     column->setSpacing(10);
     column->addWidget(m_title);
+    column->addWidget(m_spindle, 0, Qt::AlignLeft);
     column->addWidget(m_text);
     column->addLayout(row);
 
@@ -70,7 +73,7 @@ ShopPanel::ShopPanel(QWidget *parent) : QFrame(parent)
 
 bool ShopPanel::setState(const ShopState &state)
 {
-    QString title, text;
+    QString title, text, spindle;
 
     switch (state.panel) {
     case ShopState::NoPanel:
@@ -91,11 +94,13 @@ bool ShopPanel::setState(const ShopState &state)
         text = tr("Jog and zero work meanwhile. Zero Z for the new tool, then press Resume.");
         break;
     case ShopState::WaitingPanel:
-        title = tr("The program waits for you at line %1.").arg(state.waitingLine);
+        title = state.waitingLine > 0 ? tr("The program waits for you at line %1.").arg(state.waitingLine)
+            : tr("The tool change commands wait for you.");
         text = tr("Press Resume to go on. Until then the controller takes no jog and no zero.");
         if (state.mayWaitAgain) text += '\n' + tr("If the machine was held on the way here, it finishes that first and waits here again.");
-        if (state.spindleTurns) text.prepend(tr("The spindle is on.") + '\n');
-        else if (state.spindleMayTurn) text.prepend(tr("The spindle may be on.") + '\n');
+        // Above the comment, which may say that it is off
+        if (state.spindleTurns) spindle = tr("The spindle is on.");
+        else if (state.spindleMayTurn) spindle = tr("The spindle may be on.");
         if (!state.waitingComment.isEmpty()) text.prepend(state.waitingComment + "\n\n");
         break;
     case ShopState::MessagePanel:
@@ -104,7 +109,8 @@ bool ShopPanel::setState(const ShopState &state)
         break;
     }
 
-    const bool changed = m_panel != state.panel || m_title->text() != title || m_text->text() != text;
+    const bool changed = m_panel != state.panel || m_title->text() != title || m_text->text() != text
+        || m_spindle->text() != spindle;
 
     if (m_panel != state.panel) {
         m_panel = state.panel;
@@ -126,6 +132,8 @@ bool ShopPanel::setState(const ShopState &state)
     if (changed) {
         m_title->setText(title);
         m_text->setText(text);
+        m_spindle->setText(spindle);
+        m_spindle->setVisible(!spindle.isEmpty());
     }
     m_skip->setEnabled(state.maySkip);
     m_stop->setEnabled(state.mayStop);

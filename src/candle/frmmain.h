@@ -603,7 +603,7 @@ private:
     bool dataIsFloating(QString data);
     bool dataIsEnd(QString data);
     bool dataIsReset(QString data);
-    void updateProgramEstimatedTime(const QVector<LineSegment> &lines);
+    void updateProgramEstimatedTime(const QVector<LineSegment> &lines, bool onlyShop = false);
     void ensureProgramEstimatedTimeUpdateNotRunning();
     QVector<LineSegment> subdivideSegment(LineSegment &segment);
     void jogStep();

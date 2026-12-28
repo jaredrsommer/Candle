@@ -6224,13 +6224,14 @@ bool frmMain::dataIsReset(QString data) {
     return QRegExp("^GRBL(HAL)?\\s+v?\\d\\.\\d|GCARVIN\\s\\d\\.\\d.").indexIn(data.toUpper()) != -1;
 }
 
-void frmMain::updateProgramEstimatedTime(const QVector<LineSegment> &lines)
+void frmMain::updateProgramEstimatedTime(const QVector<LineSegment> &lines, bool onlyShop)
 {
     ensureProgramEstimatedTimeUpdateNotRunning();
 
     if (!lines.size()) {
         ui->glwVisualizer->setSpendTime(QTime(0, 0, 0));
         ui->glwVisualizer->setEstimatedTime(QTime(0, 0, 0));
+        m_shop->setLineTimes(QVector<float>());
         return;
     }
 
@@ -6267,6 +6268,7 @@ void frmMain::updateProgramEstimatedTime(const QVector<LineSegment> &lines)
         );
 
         auto t = estimator->calculateTime([=] { return future.isCanceled(); });
+        auto lineTimes = estimator->lineTimes();
 
         QtConcurrent::run([=] { delete estimator; });
 
@@ -6278,6 +6280,8 @@ void frmMain::updateProgramEstimatedTime(const QVector<LineSegment> &lines)
 
         QMetaObject::invokeMethod(ui->glwVisualizer, [=]
         {
+            m_shop->setLineTimes(lineTimes);
+            if (onlyShop) return;
             ui->glwVisualizer->setSpendTime(QTime(0, 0, 0));
             ui->glwVisualizer->setEstimatedTime(r);
         });

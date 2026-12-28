@@ -47,9 +47,9 @@ QString position(double mm)
     return text.replace('-', MINUS);
 }
 
-QString duration(const QTime &time)
+QString duration(int seconds)
 {
-    const int minutes = qRound(QTime(0, 0).secsTo(time) / 60.0);
+    const int minutes = qRound(seconds / 60.0);
     if (minutes < 1) return ShopView::tr("under 1 min");
     if (minutes < 60) return ShopView::tr("%1 min").arg(minutes);
     return ShopView::tr("%1 h %2 min").arg(minutes / 60).arg(minutes % 60, 2, 10, QChar('0'));
@@ -173,6 +173,7 @@ void ShopView::setController(ShopController *controller)
         direction[i / 2] = i % 2 ? -1 : 1;
         connect(m_jog.at(i), &QPushButton::pressed, controller, [=] { controller->jogStart(direction); });
         connect(static_cast<JogButton*>(m_jog.at(i)), &JogButton::ended, controller, &ShopController::jogEnd);
+        connect(m_jog.at(i), &QPushButton::clicked, controller, &ShopController::jogTapped);
     }
 
     for (int i = 0; i < 5; i++)
@@ -605,6 +606,7 @@ void ShopView::showMain(const ShopState &state)
         if (state.changingTool) text = tr("Changing tool");
         if (state.panel == ShopState::ErrorPanel) text = tr("Error");
         if (state.waitingLine) text = tr("Waiting");
+        if (state.doorOpen) text = tr("Door open");
         main = tr("Resume");
         // A press that began before the M0 was announced does not pass it
         m_action = state.waitingLine ? GoOnAction : ResumeAction;
@@ -632,9 +634,11 @@ void ShopView::showNotice(const ShopState &state)
 {
     QStringList texts;
     if (state.stale) texts << tr("The machine does not answer. What is shown here may be old.");
+    if (state.leftRunning) texts << tr("The connection was lost while the machine worked. It may go on, and "
+        "the spindle may still turn: use the switch of the machine.");
     if (!state.notice.isEmpty()) texts << state.notice;
 
-    mark(m_notice, "fault", state.stale);
+    mark(m_notice, "fault", state.stale || state.leftRunning);
     setText(m_notice, texts.join('\n'));
     m_notice->setVisible(!texts.isEmpty());
 }
@@ -646,11 +650,14 @@ void ShopView::showProgress(const ShopState &state)
     setText(m_percent, QString("%1%").arg(int(done * 100)));
     m_progress->setValue(int(done * PROGRESSSTEPS));
     setText(m_bigPercent, m_percent->text());
-    setText(m_timeLeft, tr("%1 left").arg(duration(state.remaining)));
+    const int elapsed = QTime(0, 0).secsTo(state.elapsed);
+    const bool known = state.remaining >= 0;
+    setText(m_timeLeft, known ? tr("%1 left").arg(duration(state.remaining)) : QString());
     setText(m_line, tr("Line %1 of %2").arg(QLocale().toString(state.line), QLocale().toString(state.lines)));
     if (!state.hasProgram) setText(m_time, QString());
-    else if (state.line == 0) setText(m_time, tr("About %1").arg(duration(state.remaining)));
-    else setText(m_time, tr("%1 done, %2 left").arg(duration(state.elapsed), duration(state.remaining)));
+    else if (state.line == 0) setText(m_time, known ? tr("About %1").arg(duration(state.remaining)) : QString());
+    else if (known) setText(m_time, tr("%1 done, %2 left").arg(duration(elapsed), duration(state.remaining)));
+    else setText(m_time, tr("%1 done").arg(duration(elapsed)));
 }
 
 void ShopView::onMainClicked()

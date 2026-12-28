@@ -36,7 +36,7 @@ const int VIEWFPS = 25;
 
 // And the thread that draws it also answers a click on Stop. This is more than the
 // picture can show of any real program
-const int VIEWLINES = 250000;
+const int VIEWLINES = 100000;
 
 const int BUTTONSIZE = 44;
 const int ICONSIZE = 28;

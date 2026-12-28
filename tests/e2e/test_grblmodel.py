@@ -58,6 +58,69 @@ class Base(unittest.TestCase):
             self.assertAlmostEqual(a, e, places=3, msg=f"{actual} != {expected}")
 
 
+class DoorSleepCard(Base):
+    def test_the_door(self):
+        model = free()
+        send(model, "M3 S1000", "G1 X10 F600")
+        run(model, 0.5)
+        model.set_door(True)
+        self.assertEqual(model.state, "Door:2")
+        run(model, 1)
+        where = model.mpos[0]
+        self.assertEqual((model.state, model.spindle), ("Door:1", 0))
+        model.feed(b"~!")                       # not while it is open
+        run(model, 1)
+        self.assertEqual((model.state, model.mpos[0]), ("Door:1", where))
+        model.set_door(False)
+        self.assertEqual(model.state, "Door:0")
+        model.feed(b"~")
+        self.assertEqual((model.state, model.spindle), ("Run", 1000))
+        run(model)
+        self.assertPos(model.mpos, (10, 0, 0))
+
+    def test_a_reset_with_the_door_open(self):
+        model = free()
+        send(model, "G1 X10 F600")
+        run(model, 0.5)
+        model.set_door(True)
+        run(model, 1)
+        self.assertEqual(model.feed(b"\x18"), [BANNER])
+        self.assertEqual(model.state, "Door:1")
+        model.set_door(False)
+        model.feed(b"~")
+        self.assertEqual(model.state, "Idle")
+
+    def test_the_door_ends_a_jog(self):
+        model = free()
+        send(model, "$J=G91 X50 F600")
+        run(model, 0.5)
+        model.set_door(True)
+        run(model, 1)
+        model.set_door(False)
+        model.feed(b"~")
+        run(model)
+        self.assertEqual(model.state, "Idle")
+        self.assertLess(model.mpos[0], 10)
+
+    def test_sleep(self):
+        model = free()
+        self.assertEqual(send(model, "$SLP"), ["[MSG:Sleeping]", "ok"])
+        self.assertEqual(send(model, "G0 X5"), [])
+        self.assertTrue(status(model).startswith("<Sleep|"))
+        self.assertEqual(model.feed(b"\x18"), [BANNER, UNLOCK])
+        self.assertEqual(model.state, "Alarm")
+
+    def test_a_job_from_the_card(self):
+        model = free()
+        out = model.run_from_card("a.nc", ["G21", "G1 X5 F600", "G1 X10 F600"])
+        self.assertEqual(out, [])
+        self.assertIn("|SD:100.00,a.nc", status(model))
+        self.assertEqual(run(model), [])
+        self.assertPos(model.mpos, (10, 0, 0))
+        self.assertNotIn("SD:", status(model))
+        self.assertEqual(send(model, "G1 X5"), ["ok"])
+
+
 class AlarmLockAndHoming(Base):
     def test_powers_up_locked_and_rejects_moves(self):
         m = make()

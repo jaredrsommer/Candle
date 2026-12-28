@@ -1743,6 +1743,144 @@ class Alarms(ShopTest):
         self.assertNewJobRuns(candle, also=("$H",))
 
 
+class DoorAndSleep(ShopTest):
+    """States that stock Grbl has, but most 3018 never show."""
+
+    def cut(self, **options):
+        candle = self.candle(speed=SLOW, shop=True, **options)
+        candle.shop("start")
+        self.cutting(candle)
+        return candle
+
+    def door(self, candle, is_open):
+        candle.sim({"door": is_open})
+        state = "Door:1" if is_open else "Door:0"
+        candle.wait(lambda: candle.sim({"get": "state"})["state"] == state, what=state)
+        time.sleep(0.5)         # for a report
+
+    def test_the_door(self):
+        candle = self.cut()
+        self.door(candle, True)
+        self.assertEqual(self.screen(candle, "Paused")["homed"], True)
+        self.assertEqual(candle.text("shopState"), "Door open")
+        self.assertNotIn("resume", candle.shop_state()["may"])      # Grbl ignores it
+        candle.shop("resume")
+        self.assertNotIn(RESUME, self.bytes(candle))
+        self.door(candle, False)
+        self.assertEqual(candle.text("shopState"), "Paused")
+        self.assertEqual(candle.sim({"get": "state"})["state"], "Door:0")
+        candle.shop("resume")
+        self.screen(candle, "Cutting")
+        candle.sim({"speed": 20})
+        self.finished(candle)
+        self.assertEqual(candle.program_lines(), file_lines(job_path("small.nc")))
+
+    def test_stop_with_the_door_open(self):
+        """The machine stands, so its position is not lost."""
+        for still_open in True, False:
+            with self.subTest(still_open=still_open):
+                candle = self.cut()
+                self.door(candle, True)
+                if not still_open:
+                    self.door(candle, False)
+                since = len(self.marks(candle))
+                candle.shop("stop")
+                candle.wait(lambda: RESET in self.bytes(candle)[since:], 2, "the reset")
+                if still_open:
+                    self.door(candle, False)
+                    candle.wait(lambda: "resume" in candle.shop_state()["may"], what="Resume")
+                    candle.shop("resume")
+                self.assertTrue(self.screen(candle, "Stopped")["homed"])
+                self.assertEqual(candle.sim({"get": "state"})["state"], "Idle")
+                self.assertNewJobRuns(candle)
+
+    def test_stop_while_the_door_opens(self):
+        candle = self.cut(sim_args=("--set", "120=2", "--set", "121=2"))
+        since = len(self.marks(candle))
+        candle.sim({"door": True})
+        candle.shop("stop")
+        candle.wait(lambda: RESET in self.bytes(candle)[since:], 15, "the reset")
+        self.door(candle, False)
+        candle.wait(lambda: "resume" in candle.shop_state()["may"], what="Resume")
+        candle.shop("resume")
+        self.assertTrue(self.screen(candle, "Stopped")["homed"])
+
+    def test_sleep(self):
+        candle = self.candle()
+        candle.tool("gcode_send", command="$SLP", waitMs=0)
+        self.assertFalse(self.screen(candle, "Locked")["homed"])
+        candle.shop("home")
+        self.assertTrue(self.screen(candle, "Ready", 20)["homed"])
+        self.assertNewJobRuns(candle, also=("$H",))
+
+    def test_laser_mode(self):
+        candle = self.cut(sim_args=("--set", "32=1"))
+        candle.shop("pause")
+        self.screen(candle, "Paused")
+        self.assertEqual(candle.sim({"get": "spindle"})["spindle"], 0)
+        candle.shop("resume")
+        self.screen(candle, "Cutting")
+        since = len(self.marks(candle))
+        candle.shop("stop")
+        self.assertStoppedCleanly(candle, since)
+        self.assertNewJobRuns(candle)
+
+
+class SdCard(ShopTest):
+    LINES = ["G21 G90", "G0 Z5", "M3 S1001", "G1 X60 F600", "M0", "G1 X0 F600"]
+
+    def test_stop(self):
+        """Also at an M0, which the shop view does not announce there."""
+        candle = self.candle(speed=SLOW)
+        for speed, state in (SLOW, "Run"), (20, "Hold:0"):
+            candle.sim({"speed": speed})
+            candle.sim({"card": self.LINES, "name": "small.nc"})
+            candle.wait(lambda: candle.sim({"get": "state"})["state"] == state, what=state)
+            time.sleep(0.5)
+            self.assertEqual(self.screen(candle, "RunningFromSd")["may"][:1], ["stop"])
+            since = len(self.marks(candle))
+            candle.shop("stop")
+            self.assertStoppedCleanly(candle, since)
+        self.assertNewJobRuns(candle)
+
+
+class BadLink(ShopTest):
+    """A serial link that loses or changes bytes."""
+
+    def test_stop_with_lost_answers(self):
+        """The job stalls, as Candle waits for them."""
+        candle = self.candle(job=self.job("G21 G90", *[f"G1 X{x % 40} F900" for x in range(300)]), speed=20)
+        candle.shop("start")
+        candle.wait(lambda: candle.shop_state()["line"] > 20, 30, "some lines")
+        candle.sim({"lose": 40})
+        candle.wait(lambda: candle.sim({"get": "state"})["state"] == "Idle", 20, "the stall")
+        candle.sim({"lose": 0})
+        since = len(self.marks(candle))
+        candle.shop("stop")
+        self.assertStoppedCleanly(candle, since)
+        self.assertNewJobRuns(candle)
+
+    def test_stop_with_noise(self):
+        candle = self.candle(job=self.job("G21 G90", *[f"G1 X{x % 40} F{600 + x % 9}" for x in range(300)]), speed=20)
+        for part in 0.001, 0.02:
+            with self.subTest(part=part):
+                candle.sim({"garble": part})
+                candle.shop("start")
+                candle.wait(lambda: candle.shop_state()["line"] > 5, 30, "some lines")
+                time.sleep(3)
+                candle.wait(lambda: "stop" in candle.shop_state()["may"], what="Stop")
+                candle.shop("stop")
+                candle.wait(lambda: candle.sim({"get": "state"})["state"] in ("Idle", "Alarm"), 5, "the machine to stand")
+                self.assertEqual(candle.sim({"get": "spindle"})["spindle"], 0)
+                candle.sim({"garble": 0})
+                if "stop" in candle.shop_state()["may"]:
+                    time.sleep(2.5)
+                    candle.shop("stop")         # should the answer to the reset have got lost
+                candle.wait(lambda: "home" in candle.shop_state()["may"], 20, "Home")
+                candle.shop("home")
+                self.screen(candle, "Ready", 20)
+
+
 class Homed(ShopTest):
     def homed(self, candle):
         return candle.shop_state()["homed"]
@@ -1879,6 +2017,41 @@ class Disconnects(ShopTest):
         candle = self.start()
         candle.sim({"disconnect": True})
         self.reconnected(candle)
+
+    def test_it_says_that_the_machine_may_go_on(self):
+        """It cuts what it has, and nobody can stop the spindle from here."""
+        candle = self.candle(speed=SLOW, shop=True)
+        candle.shop("start")
+        self.cutting(candle)
+        since = len(self.bytes(candle))
+        candle.sim({"disconnect": True})
+        candle.wait(lambda: candle.shop_state()["leftRunning"], 5, "the warning")
+        candle.wait(lambda: "spindle may still turn" in candle.text("shopNotice"), 1, "its text")
+        self.assertGreater(candle.sim({"get": "spindle"})["spindle"], 0)
+        self.assertNotIn(RESET, self.bytes(candle)[since:])
+        candle.wait(lambda: RESET in self.bytes(candle)[since:], 15, "the reset")
+        candle.wait(lambda: not candle.shop_state()["leftRunning"], 2, "its end")
+        # Nothing of that when nothing runs
+        self.screen(candle, "Alarm")
+        candle.shop("home")
+        self.screen(candle, "Ready", 20)
+        candle.wait(lambda: "start" in candle.shop_state()["may"], what="Start")
+        candle.sim({"disconnect": True})
+        self.screen(candle, "Disconnected")
+        self.assertFalse(candle.shop_state()["leftRunning"])
+
+    def test_home_is_not_offered_until_candle_has_reset_the_controller(self):
+        """That comes a second after the connection, and the request would be lost with it."""
+        candle = self.candle()
+        for _ in range(2):
+            resets = self.bytes(candle).count(RESET)
+            candle.sim({"disconnect": True})
+            candle.wait(lambda: candle.shop_state()["screen"] == "Disconnected", what="the loss")
+            candle.wait(lambda: "home" in candle.shop_state()["may"], 15, "Home")
+            candle.shop("home")
+            self.assertEqual(self.bytes(candle).count(RESET), resets + 1)
+            candle.wait(lambda: candle.shop_state()["homed"], 20, "the homing")
+            self.screen(candle, "Ready")
 
 
 class Permission(unittest.TestCase):

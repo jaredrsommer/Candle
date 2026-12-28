@@ -30,7 +30,12 @@ behaviour with motion over time, hold, jog, homing, offsets and alarms.
                   {"disconnect":true}, {"speed":10}, {"lag":0.3} (answers
                   take that many seconds to arrive), {"wco_every":30} (the
                   offset is in every 30th report, and in the next one when it
-                  changed; default 1), {"get":"state"} (also
+                  changed; default 1), {"door":true} (open, until false),
+                  {"card":["G1 X5 F100"],"name":"a.nc"} (a job from the SD
+                  card, which stock Grbl does not have), {"lose":3} (so many
+                  of the next "ok" do not arrive), {"garble":0.01} (that part
+                  of all bytes becomes another one or gets lost, both ways),
+                  {"get":"state"} (also
                   mpos, received, spindle, wco, overflows, discarded (text a
                   reset threw away), ov (override percentages),
                   realtime (real-time bytes received, without "?"),
@@ -44,6 +49,7 @@ behaviour with motion over time, hold, jog, homing, offsets and alarms.
 
 import argparse
 import json
+import random
 import re
 import socket
 import socketserver
@@ -102,6 +108,9 @@ class Machine:
         self.muted = False
         self.damaged = False
         self.lag = 0.0
+        self.lose = 0
+        self.garble = 0.0
+        self.random = random.Random(1)
         self.late = []  # (when, text) still on the way to the sender
         self.overflows = 0
         self.last = time.monotonic()
@@ -116,10 +125,25 @@ class Machine:
                      for line in lines]
         elif self.damaged:
             lines = ["<#?" + line[3:] if line.startswith("<") else line for line in lines]
+        while self.lose and "ok" in lines:
+            lines = list(lines)
+            lines.remove("ok")
+            self.lose -= 1
         if lines and self.client and not self.muted:
             self.late.append((time.monotonic() + self.lag,
-                              "".join(line + "\r\n" for line in lines).encode()))
+                              self.noisy("".join(line + "\r\n" for line in lines).encode())))
         self.deliver()
+
+    def noisy(self, data):
+        if not self.garble:
+            return data
+        out = bytearray()
+        for byte in data:
+            if self.random.random() >= self.garble:
+                out.append(byte)
+            elif self.random.random() < 0.5:
+                out.append(byte ^ 1 << self.random.randrange(7))
+        return bytes(out)
 
     def deliver(self):
         """Hand over what has been on its way for long enough."""
@@ -147,6 +171,7 @@ class Machine:
     def receive(self, data):
         with self.lock:
             self.advance()
+            data = self.noisy(data)
             arrived = [b for b in data if b >= 0x80 or b in b"!~\x18"]
             self.realtime += arrived
             self.times += [(b, time.monotonic()) for b in arrived]
@@ -177,6 +202,14 @@ class Machine:
                 self.damaged = request["damage"]
             elif "lag" in request:
                 self.lag = float(request["lag"])
+            elif "door" in request:
+                self.send(self.model.set_door(bool(request["door"])))
+            elif "card" in request:
+                self.send(self.model.run_from_card(request.get("name", "card.nc"), request["card"]))
+            elif "lose" in request:
+                self.lose = int(request["lose"])
+            elif "garble" in request:
+                self.garble = float(request["garble"])
             elif "wco_every" in request:
                 self.model.wco_every = int(request["wco_every"])
             elif "speed" in request:
