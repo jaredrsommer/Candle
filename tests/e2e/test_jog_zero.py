@@ -956,7 +956,7 @@ class Ignored(JogTest):
         self.assertNothing(candle, self.everything(candle))
         candle.shop("resume")
         candle.sim({"speed": 20})
-        candle.wait(candle.message_boxes, 30, "the job to finish")
+        self.finished(candle)
         self.assertEqual(candle.program_lines(), [
             line.strip() for line in open(job_path("small.nc")) if line.strip()])
         self.assertFalse(self.jogs(candle))     # the press that is still held

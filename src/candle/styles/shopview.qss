@@ -87,6 +87,22 @@ QLabel[digits="true"][old="true"] { color: #636a6f; }
 #shopFit[fault="true"] { color: #ffffff; background-color: #c9382b; border-radius: 4px; }
 #shopNotice { padding: 12px 16px; background-color: #2a333a; }
 #shopNotice[fault="true"] { color: #ffffff; background-color: #c9382b; }
+#shopBigPercent { font-size: 120px; font-weight: bold; }
+#shopTimeLeft { font-size: 30px; font-weight: bold; }
+#shopLine { font-size: 20px; color: #9aa8b2; }
+
+/* Over the 3D view */
+
+#shopPanel { background-color: #2a333a; border: 2px solid #3d4951; }
+#shopPanel[fault="true"] { background-color: #c9382b; border-color: #c9382b; }
+#shopPanelTitle { font-size: 19px; font-weight: bold; }
+#shopPanel[fault="true"] QLabel { color: #ffffff; }
+#shopPanel QPushButton { padding: 0 18px; }
+#shopPanel[fault="true"] QPushButton { color: #5b120b; background-color: #ffffff; }
+#shopPanel[fault="true"] QPushButton:hover { background-color: #ffe4e0; }
+#shopPanel[fault="true"] QPushButton:pressed { background-color: #f0c8c2; }
+#shopPanel[fault="true"] QPushButton:focus { border: 2px solid #5b120b; }
+#shopPanel[fault="true"] QPushButton:disabled { color: #a0514a; background-color: #dc8d85; }
 QLabel[override="true"] { font-size: 24px; font-weight: bold; }
 #shopPercent { font-size: 32px; font-weight: bold; }
 

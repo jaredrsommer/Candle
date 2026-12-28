@@ -10,6 +10,7 @@
 
 #include "holdsequence.h"
 #include "machinelimits.h"
+#include "shopquestions.h"
 #include "shopstate.h"
 
 class QAbstractButton;
@@ -60,6 +61,18 @@ public:
     bool jobEnded() const { return jobEnded(m_stops); }
     bool jobEnded(int stops) const;             // since stops() was that
 
+    // In place of message boxes, while the shop view is open. The first two wait for the
+    // answer in an event loop, which a stop, an alarm, a reset and a lost connection end,
+    // too. Closing the view ends it as well: ask again in the other one
+    enum ErrorChoice { SkipAndResume = 1, StopJob, ViewSwitched };
+    ErrorChoice askError(const QString &text);
+    bool askToolCommands();
+    void setErrors(const QString &text);        // more of them, while askError() waits
+    void jobDone(const QTime &elapsed);
+    void showMessage(const QString &title, const QString &text);
+    // Candle has to see a job and a stop through. If it may not close, that is said
+    bool mayClose();
+
     // Hooks for the classic jog buttons and keyboard control, which do nothing while
     // the shop view is open. If it was never open these change nothing
     bool mayJog() const { return !m_active && !m_jogEnding; }   // asked right before a $J is sent
@@ -105,6 +118,11 @@ public slots:
     void zero(QString axes);                    // "X0 Y0": which axes are at 0 here
     void goToXY0();                             // raises Z first if it is low
     void raiseZ();
+
+    // The answers to the questions, and the end of a message
+    void skipError();
+    void answerToolCommands(bool send);
+    void closeMessage();
 
     // In percent of the programmed speed, up or down from what is set now
     void changeFeedOverride(int percent);
@@ -214,6 +232,9 @@ private:
     bool mayRaiseZ() const { return mayStartJog() && isFree() && m_limits.ready() && isSizeKnown(); }
     bool mayOverride() const { return m_active && isConnected() && !isStale(); }
     bool mayOpen() const;
+    bool maySkip() const;
+    int waitingLine() const;
+    ShopState::Panel panel() const;
     bool isZeroInReach() const;
     bool isSpindleOff() const;
     bool isSettled() const;
@@ -246,6 +267,13 @@ private:
     FitResult m_fit;
     FitBasis m_fitBasis;
     QString m_notChecked;                       // instead of m_fit: why
+
+    // Messages and questions
+    ShopQuestions m_questions;
+    QString m_errors;
+    int m_errorReports = 0;                     // since the hold for them was sent
+    bool m_lineRefused = false;                 // in this job: it goes on without that line
+    QString m_messageTitle, m_messageText;
 
     // Last status report, and what was answered since
     int m_deviceState = -1;

@@ -161,13 +161,23 @@ class ShopTest(unittest.TestCase):
         self.assertEqual(candle.sim({"get": "spindle"})["spindle"], 0)
         self.assertIn(" M5 ", candle.tool("grbl_query", command="$G"))
 
+    def finished(self, candle, timeout=30):
+        """The shop view says that the job is done, without a message box."""
+        candle.wait(lambda: candle.shop_state()["message"].startswith("Job done."), timeout,
+                    "the job to finish")
+        self.assertEqual(candle.message_boxes(), [])
+
+    def panel(self, candle, name, timeout=30):
+        """Wait for something that is said or asked over the 3D view."""
+        return candle.wait(lambda: (lambda s: s["panel"] == name and s)(candle.shop_state()),
+                           timeout, f"the panel {name!r}")
+
     def assertNewJobRuns(self, candle, job="small.nc", also=()):
         candle.sim({"speed": 10})
         candle.load(job)
         candle.shop("start")
-        candle.wait(candle.message_boxes, 30, "the new job to finish")
+        self.finished(candle)
         self.assertEqual(candle.program_lines(also=also), file_lines(job_path(job)))
-        candle.dismiss()
 
 
 class Stop(ShopTest):
@@ -240,7 +250,7 @@ class Stop(ShopTest):
         candle.shop("stop")
         self.assertStoppedCleanly(candle, since)
         self.assertLess(self.wpos(candle)[1], 1)        # never got to Y20
-        self.assertEqual(candle.message_boxes(), [])
+        self.assertEqual(candle.shop_state()["message"], "")
         self.assertNewJobRuns(candle, also=("G0 Z7",))
 
     def test_pressed_twice(self):
@@ -556,15 +566,13 @@ class Stop(ShopTest):
         candle.click("cmdFileSendFromLine")     # and again, for real
         candle.wait(lambda: "QInputDialog" in candle.tool("ui_tree"), what="the dialog")
         candle.tool("ui_click", text="OK")
-        candle.wait(candle.message_boxes, 30, "the job to finish")
+        self.finished(candle)
 
     def test_during_a_tool_change(self):
         candle = self.candle(job="toolchange.nc", sim_args=("--accept-m6",), settings={
             "toolChangePause": True, "toolChangeUseCommands": True,
             "toolChangeUseCommandsConfirm": False, "toolChangeCommands": "G0 Z9"})
         candle.shop("start")
-        candle.wait(candle.message_boxes, 30, "the tool change message")
-        candle.dismiss()
         self.screen(candle, "ChangingTool")
         candle.wait(lambda: "G0 Z9" in candle.received(), what="the tool change commands")
         since = len(self.marks(candle))
@@ -572,17 +580,16 @@ class Stop(ShopTest):
         self.assertStoppedCleanly(candle, since)
         self.assertNewJobRuns(candle)
 
-    def test_with_the_tool_change_message_open(self):
+    def test_while_it_asks_for_the_tool_change_commands(self):
         candle = self.candle(job="toolchange.nc", sim_args=("--accept-m6",), settings={
             "toolChangePause": True, "toolChangeUseCommands": True,
-            "toolChangeUseCommandsConfirm": False, "toolChangeCommands": "G0 Z9"})
+            "toolChangeUseCommandsConfirm": True, "toolChangeCommands": "G0 Z9"})
         candle.shop("start")
-        candle.wait(candle.message_boxes, 30, "the tool change message")
+        self.panel(candle, "ToolCommands")
         since = len(self.marks(candle))
         candle.shop("stop")
-        candle.wait(lambda: candle.state()["sender"] == "Stopped", what="the end of the job")
-        candle.dismiss()
         self.assertStoppedCleanly(candle, since)
+        self.assertNotIn("G0 Z9", candle.received())
         self.assertEqual(candle.state()["sender"], "Stopped")
         self.assertNewJobRuns(candle)
 
@@ -590,14 +597,12 @@ class Stop(ShopTest):
         candle = self.candle(job=self.job("G21 G90", "G0 X5", "G0 X6", "G5 X9"),
                              settings=self.end)
         candle.shop("start")
-        candle.wait(candle.message_boxes, 30, "the error message")
+        self.panel(candle, "Error")
         count = len(candle.received())
         candle.shop("stop")
-        candle.wait(lambda: candle.state()["sender"] == "Stopped", what="the end of the job")
-        candle.dismiss("Ignore")
         self.assertTrue(self.screen(candle, "Stopped")["homed"])
         self.assertNothingSentAfterStop(candle, count)
-        self.assertEqual(candle.message_boxes(), [])    # no "Job done"
+        self.assertEqual(candle.shop_state()["message"], "")    # no "Job done"
         self.assertMachineOff(candle)
         self.assertNewJobRuns(candle, also=("G0 Z7",))
 
@@ -962,8 +967,11 @@ class Jogs(ShopTest):
                     candle.shop("deactivate")
                 self.assertNotEqual(candle.state()["sender"], "Stopped")
                 candle.sim({"speed": 10})
-                candle.wait(candle.message_boxes, 30, "the job to finish")
-                candle.dismiss()                # Candle switches it on again here
+                if closed:
+                    candle.wait(candle.message_boxes, 30, "the job to finish")
+                    candle.dismiss()            # Candle switches it on again here
+                else:
+                    self.finished(candle)
                 self.assertFalse(self.ticked(candle))
                 if not closed:
                     candle.shop("deactivate")
@@ -1324,35 +1332,16 @@ class Offsets(ShopTest):
         candle.tool("gcode_send", commands=["G55", "G92 X1"], waitMs=500)
         return candle
 
-    def error_box(self):
+    def test_stop_in_the_error_message(self):
         candle = self.candle(job=self.job("G21 G90 G55", "G0 X5", "G0 X6", "G5 X9"))
         candle.shop("start")
-        candle.wait(candle.message_boxes, 30, "the error message")
+        self.panel(candle, "Error")
         candle.wait(lambda: candle.sim({"get": "state"})["state"] == "Hold:0", what="the hold")
-        return candle
+        resumes = self.bytes(candle).count(RESUME)
+        candle.shop("stop")
+        self.assertTrue(self.back(candle)["homed"])
+        self.assertEqual(self.bytes(candle).count(RESUME), resumes)
 
-    def test_abort_in_the_error_message(self):
-        candle = self.error_box()
-        resets = self.bytes(candle).count(RESET)
-        candle.dismiss("Abort")
-        candle.wait(lambda: self.bytes(candle).count(RESET) > resets, what="the reset")
-        # Candle hears nothing while the box is open, so it may want homing
-        candle.wait(lambda: candle.shop_state()["screen"] in ("Ready", "Locked"), what="an answer")
-        candle.shop("unlock")
-        self.back(candle)
-
-    def test_stop_and_then_abort_in_the_error_message(self):
-        for button in ("Abort", "Ignore"):
-            with self.subTest(button):
-                candle = self.error_box()
-                resumes = self.bytes(candle).count(RESUME)
-                candle.shop("stop")
-                candle.wait(lambda: "G55" in candle.received(), what="G55")
-                time.sleep(1)
-                candle.dismiss(button)
-                time.sleep(1)
-                self.assertTrue(self.back(candle)["homed"])
-                self.assertEqual(self.bytes(candle).count(RESUME), resumes)
 
     def test_reset_from_elsewhere(self):
         candle = self.in_g55()
@@ -1480,8 +1469,7 @@ class Offsets(ShopTest):
         candle.wait(lambda: candle.state()["device"] == "Check", what="check mode")
         candle.shop("start")
         candle.click("cmdFileSend")
-        candle.wait(candle.message_boxes, 30, "the end of the check")
-        candle.dismiss()
+        self.finished(candle)
         candle.click("cmdCheck")
         self.back(candle, "G54")
         self.assertFalse([l for l in candle.received() if "G92" in l])
@@ -1530,11 +1518,9 @@ class Pause(ShopTest):
         """Resume, and see the job through to its end."""
         candle.shop("resume")
         candle.sim({"speed": 10})
-        candle.wait(candle.message_boxes, 30, "the job to finish")
-        self.assertIn("Job done", candle.message_boxes()[0]["text"])
+        self.finished(candle)
         self.assertEqual(candle.sim({"get": "state"})["state"], "Idle")
         self.assertEqual(candle.program_lines(), file_lines(job_path(job)))
-        candle.dismiss()
         state = self.screen(candle, "Ready")
         self.assertTrue(state["homed"])
         self.assertNotIn(RESET, self.bytes(candle)[1:])     # only the one on connecting
@@ -1584,7 +1570,7 @@ class Pause(ShopTest):
         self.cutting(candle)
         candle.wait(lambda: len(candle.program_lines()) == 5 + len(end), what="every line")
         self.paused(candle)
-        self.assertEqual(candle.message_boxes(), [])
+        self.assertEqual(candle.shop_state()["message"], "")
         self.finish(candle, job)
         self.assertPos(self.wpos(candle), (20, 0, -1))
 
@@ -1606,7 +1592,7 @@ class Pause(ShopTest):
             if candle.shop_state()["screen"] == "Paused":
                 self.finish(candle, job)
             else:
-                candle.wait(candle.message_boxes, 5, "the job to finish")
+                self.finished(candle, 5)
             self.assertPos(self.wpos(candle)[:1], (10,))
 
     def test_nothing_is_sent_for_answers_still_on_their_way(self):
@@ -1639,13 +1625,13 @@ class Pause(ShopTest):
         candle.shop("pause")
         self.assertEqual(candle.shop_state()["screen"], "Pausing")
         self.screen(candle, "Paused")
-        self.assertEqual(candle.message_boxes(), [])
+        self.assertEqual(candle.shop_state()["message"], "")
         self.finish(candle, job)
 
     def test_a_job_without_moves_ends(self):
         candle = self.candle(job=self.job("G21 G90 (nothing else)"))
         candle.shop("start")
-        candle.wait(candle.message_boxes, 5, "the job to finish")
+        self.finished(candle, 5)
 
     def test_a_short_job_is_not_done_before_the_machine_is(self):
         # every line is answered before Candle hears of the first move
@@ -1653,7 +1639,7 @@ class Pause(ShopTest):
         candle = self.candle(job=job, speed=SLOW)
         candle.shop("start")
         candle.wait(lambda: self.wpos(candle)[0] > 3, what="the move")
-        self.assertEqual(candle.message_boxes(), [])
+        self.assertEqual(candle.shop_state()["message"], "")
         self.paused(candle)
         self.finish(candle, job)
         self.assertPos(self.wpos(candle)[:1], (30,))

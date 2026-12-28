@@ -7,5 +7,7 @@
 
 // What a Grbl alarm code means, in plain words
 QString alarmText(int code);
+// And one of its error codes, as far as a program can cause it. Nothing for others
+QString errorText(int code);
 
 #endif // ALARMTEXT_H

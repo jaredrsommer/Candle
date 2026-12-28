@@ -383,6 +383,23 @@ QJsonObject AutomationTools::shopStateObject() const
     state["lines"] = s.lines;
     state["elapsed"] = s.elapsed.toString("hh:mm:ss");
     state["remaining"] = s.remaining.toString("hh:mm:ss");
+    static const char *const panels[] = { "", "Alarm", "Error", "ToolCommands", "Waiting", "ToolChange", "Message" };
+    state["panel"] = panels[s.panel];
+    state["job"] = s.job;
+    state["message"] = (s.messageTitle + '\n' + s.messageText).trimmed();
+    state["errors"] = s.panel == ShopState::ErrorPanel ? s.errors : QString();
+
+    // Where the job and the outline are in the picture, in its pixels: left, top, right, bottom
+    if (m_main->isShopViewOpen() && !s.loading) {
+        const GLWidget *view = m_main->ui->glwVisualizer;
+        const QList<QVector3D> corners = m_main->shopPicture();
+        QJsonArray boxes;
+        for (int i = 0; i + 1 < corners.count(); i += 2) {
+            const QRectF box = view->onScreen(corners.at(i), corners.at(i + 1));
+            boxes.append(QJsonArray { box.left(), box.top(), box.right(), box.bottom() });
+        }
+        state["picture"] = QJsonObject { { "width", view->width() }, { "height", view->height() }, { "boxes", boxes } };
+    }
     state["feedOverride"] = s.feedOverride;
     state["spindleOverride"] = s.spindleOverride;
 
@@ -390,7 +407,8 @@ QJsonObject AutomationTools::shopStateObject() const
         { "home", s.mayHome }, { "unlock", s.mayUnlock }, { "start", s.mayStart },
         { "pause", s.mayPause }, { "resume", s.mayResume }, { "stop", s.mayStop },
         { "jog", s.mayJog }, { "zero", s.mayZero }, { "goToXY0", s.mayGoToXY0 },
-        { "raiseZ", s.mayRaiseZ }, { "override", s.mayOverride }, { "open", s.mayOpen }
+        { "raiseZ", s.mayRaiseZ }, { "override", s.mayOverride }, { "open", s.mayOpen },
+        { "skip", s.maySkip }
     };
     QJsonArray may;
     for (const auto &action : actions) if (action.second) may.append(action.first);
@@ -984,9 +1002,10 @@ void AutomationTools::call(const QString &tool, const QJsonObject &args, ResultC
             { "start", &ShopController::start }, { "pause", &ShopController::pause },
             { "resume", &ShopController::resume }, { "stop", &ShopController::stop },
             { "jogEnd", &ShopController::jogEnd }, { "goToXY0", &ShopController::goToXY0 },
-            { "raiseZ", &ShopController::raiseZ }
+            { "raiseZ", &ShopController::raiseZ }, { "skip", &ShopController::skipError },
+            { "closeMessage", &ShopController::closeMessage }
         };
-        static const QStringList withValue { "jogStart", "setStep", "setJogSpeed", "zero" };
+        static const QStringList withValue { "jogStart", "setStep", "setJogSpeed", "zero", "toolCommands" };
         ShopController *shop = m_main->m_shop;
         QString action = args.value("action").toString();
 
@@ -1008,6 +1027,8 @@ void AutomationTools::call(const QString &tool, const QJsonObject &args, ResultC
             shop->setJogSpeed(args.value("value").toInt(-1));
         } else if (action == "zero") {
             shop->zero(args.value("axes").toString());
+        } else if (action == "toolCommands") {
+            shop->answerToolCommands(args.value("value").toInt() == 1);
         } else {
             (shop->*actions.value(action))();
         }

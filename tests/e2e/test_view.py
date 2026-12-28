@@ -123,6 +123,31 @@ class ViewTest(JogTest):
             return len(found) == len(names) and all(n.get("enabled", True) == enabled for n in found)
         candle.wait(all_are, timeout, f"{names} to be {'enabled' if enabled else 'disabled'}")
 
+    def assertLaidOut(self, candle, width, height, buttons):
+        """Everything is inside the window, and nothing on anything else. The buttons are big."""
+        names = {*buttons, "shopConsole", "shopClassic", "shopWorkX", "shopTime", "shopState", "shopPercent"}
+        nodes = candle.wait(lambda: (lambda n: n[0]["rect"][2:] == [width, height] and n)(
+            self.view_nodes(candle)), 5, "the size")
+        rects = {n["name"]: n["rect"] for n in nodes if n["name"] in names and n.get("visible", True)}
+        self.assertEqual(set(rects), names)
+        for name, (left, top, w, h) in rects.items():
+            self.assertTrue(left >= 0 and top >= 0 and left + w <= width
+                            and top + h <= height, f"{name} {rects[name]}")
+            if name in buttons and not name.startswith("shopWork"):
+                self.assertGreaterEqual(h, 44, name)
+                self.assertGreaterEqual(w, 44, name)
+        for a in rects:
+            for b in rects:
+                (ax, ay, aw, ah), (bx, by, bw, bh) = rects[a], rects[b]
+                self.assertTrue(a >= b or ax + aw <= bx or bx + bw <= ax
+                                or ay + ah <= by or by + bh <= ay, f"{a} on {b}")
+        return rects
+
+    def assertGone(self, candle, names):
+        """Out of sight, and disabled as well."""
+        nodes = {n["name"]: n for n in self.view_nodes(candle)}
+        self.assertEqual([n for n in names if nodes[n].get("visible", True) or nodes[n].get("enabled", True)], [])
+
     def assertMain(self, candle, text, enabled=True, state=None, timeout=10):
         if state:
             candle.wait(lambda: candle.text("shopState") == state, timeout, f"the state {state}")
@@ -187,19 +212,17 @@ class MainButton(ViewTest):
                 candle = self.view()
                 candle.sim({"alarm": code})
                 self.assertMain(candle, "Home", state="Alarm")
-                self.assertTrue(candle.visible("shopUnlock"))
-                self.assertEnabled(candle, ["shopUnlock", "shopStop"], True)
-                self.assertTrue(candle.text("shopNotice"))
+                self.assertFalse(candle.visible("shopUnlock"))
+                self.assertEnabled(candle, ["shopPanelHome", "shopPanelUnlock", "shopStop"], True)
+                self.assertTrue(candle.text("shopPanelText"))
                 candle.click("shopMain")
                 self.assertMain(candle, "Start", state="Ready", timeout=30)
-                self.assertFalse(candle.visible("shopNotice"))
+                self.assertFalse(candle.visible("shopPanel"))
 
     def test_changing_tool(self):
         candle = self.view(job="toolchange.nc", sim_args=("--accept-m6",),
                            settings={"toolChangePause": True})
         candle.click("shopMain")
-        candle.wait(candle.message_boxes, 30, "the tool change message")
-        candle.dismiss()
         self.assertMain(candle, "Resume", state="Changing tool")
         self.assertEnabled(candle, [*ZEROS, *JOGS, "shopGoXY"], True)
         # jog up, and zero Z on the new tool
@@ -219,7 +242,7 @@ class MainButton(ViewTest):
         candle.sim({"speed": 20})
         self.assertEnabled(candle, "shopMain", True)
         candle.click("shopMain")
-        candle.wait(candle.message_boxes, 30, "the job to finish")
+        self.finished(candle)
         self.assertNotIn("error", candle.tool("console_tail", lines=30))
         self.assertEqual(
             candle.program_lines(also=(re.compile(r"\$J=.*"), "G10 L20 P1 Z0")),
@@ -290,10 +313,10 @@ class Moving(ViewTest):
         candle.sim({"speed": SLOW})
         candle.click("shopMain")
         self.cutting(candle)
-        self.assertEnabled(candle, self.MOVES, False)
+        self.assertGone(candle, self.MOVES)
         candle.click("shopMain")
         self.assertMain(candle, "Resume", state="Paused")
-        self.assertEnabled(candle, self.MOVES, False)
+        self.assertGone(candle, self.MOVES)
         candle.sim({"alarm": 9})
         self.assertMain(candle, "Home", state="Alarm")
         self.assertEnabled(candle, self.MOVES, False)
@@ -643,7 +666,7 @@ class Switching(ViewTest):
         candle.wait(lambda: self.wpos(candle) == [0, 0, 0], what="the zeros")
         self.assertMain(candle, "Start")
         x.click("shopMain")
-        candle.wait(candle.message_boxes, 60, "the job to finish")
+        self.finished(candle, 60)
         self.assertEqual(candle.program_lines(also=(re.compile(r"\$J=.*|G10 L20 .*"),)),
                          file_lines(job_path("small.nc")))
 
@@ -875,23 +898,8 @@ class Layout(ViewTest):
                         self.screen(candle, "Alarm")
                     else:
                         self.screen(candle, "Ready")
-                    nodes = candle.wait(lambda: (lambda n: n[0]["rect"][2:] == [width, height] and n)(
-                        self.view_nodes(candle)), 5, "the size")
-                    names = MACHINE + ["shopConsole", "shopClassic", "shopWorkX", "shopTime", "shopState",
-                                       "shopPercent"] + ["shopUnlock"] * alarm
-                    rects = {n["name"]: n["rect"] for n in nodes if n["name"] in names}
-                    self.assertEqual(set(rects), set(names))
-                    for name, (left, top, w, h) in rects.items():
-                        self.assertTrue(left >= 0 and top >= 0 and left + w <= width
-                                        and top + h <= height, f"{name} {rects[name]}")
-                        if name in MACHINE:
-                            self.assertGreaterEqual(h, 44, name)
-                            self.assertGreaterEqual(w, 44, name)
-                    for a in rects:
-                        for b in rects:
-                            (ax, ay, aw, ah), (bx, by, bw, bh) = rects[a], rects[b]
-                            self.assertTrue(a >= b or ax + aw <= bx or bx + bw <= ax
-                                            or ay + ah <= by or by + bh <= ay, f"{a} on {b}")
+                    self.assertLaidOut(candle, width, height, MACHINE + [
+                        "shopWorkX", *["shopPanelHome", "shopPanelUnlock"] * alarm])
                     if alarm:
                         candle.shop("home")
                         self.screen(candle, "Ready", 30)

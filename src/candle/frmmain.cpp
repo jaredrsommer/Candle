@@ -45,6 +45,7 @@
 #include "connections/telnetconnection.h"
 #include "connections/websocketconnection.h"
 #include "shopview/shopcontroller.h"
+#include "shopview/shopview.h"
 
 frmMain::frmMain(QWidget *parent) : QMainWindow(parent), ui(new Ui::frmMain)
 {
@@ -1160,6 +1161,7 @@ void frmMain::on_cmdIsometric_clicked()
 void frmMain::on_cmdFit_clicked()
 {
     ui->glwVisualizer->fitDrawable(m_currentDrawer);
+    fitShopPicture(true);
 }
 
 void frmMain::on_cmdPerspective_toggled()
@@ -2213,7 +2215,10 @@ void frmMain::onConnectionDataReceived(QString data)
             updateControlsState();
 
             qApp->beep();
-            QMessageBox::information(this, qApp->applicationDisplayName(), tr("Sending file from SD card completed"));
+            if (!m_shop->isActive())
+                QMessageBox::information(this, qApp->applicationDisplayName(), tr("Sending file from SD card completed"));
+            else if (m_shop->state().screen == ShopState::Ready)    // and not stopped
+                m_shop->showMessage(tr("Sending file from SD card completed"), QString());
         }
 
         // Toolpath shadowing
@@ -2554,6 +2559,9 @@ void frmMain::onConnectionDataReceived(QString data)
                                         + " < " + response + "\n");
 
                         m_senderErrorBox->setText(tr("Error message(s) received:\n") + errors);
+                        m_shop->setErrors(errors);
+                        if (m_shop->isActive() && !m_settings->showProgramCommands())
+                            ui->txtConsole->appendPlainText(errors.section('\n', -2, -2));
 
                         if (!holding) {
                             holding = true;         // Hold transmit while messagebox is visible
@@ -2562,7 +2570,7 @@ void frmMain::onConnectionDataReceived(QString data)
                             m_currentConnection->send("!");
                             m_senderErrorBox->checkBox()->setChecked(false);
                             qApp->beep();
-                            int result = m_senderErrorBox->exec();
+                            int result = askAboutError(errors);
 
                             holding = false;
                             errors.clear();
@@ -2604,13 +2612,19 @@ void frmMain::onConnectionDataReceived(QString data)
 
                     response.clear();
 
-                    if (m_settings->toolChangePause()) {
+                    // The shop view says it as long as it takes
+                    if (m_settings->toolChangePause() && !m_shop->isActive()) {
                         QMessageBox::information(this, qApp->applicationDisplayName(),
                             tr("Change tool and press 'Pause' button to continue job"));
                     }
 
                     if (m_settings->toolChangeUseCommands() && !m_shop->jobEnded(stops)) {
-                        if (m_settings->toolChangeUseCommandsConfirm()) {
+                        const bool asked = m_settings->toolChangeUseCommandsConfirm() && m_shop->isActive();
+                        if (asked && m_shop->askToolCommands() && !m_shop->jobEnded(stops)) {
+                            sendCommands(m_settings->toolChangeCommands());
+                        } else if (asked && m_shop->isActive()) {
+                            // No, or the job has ended
+                        } else if (m_settings->toolChangeUseCommandsConfirm()) {
                             QMessageBox box(this);
                             box.setIcon(QMessageBox::Information);
                             box.setText(tr("M6 command detected. Send tool change commands?\n"));
@@ -3428,8 +3442,10 @@ void frmMain::updateHeightMapInterpolationDrawer(bool reset)
 
 void frmMain::placeVisualizerButtons()
 {
-    ui->cmdIsometric->move(ui->glwVisualizer->width() - ui->cmdIsometric->width() - 8, 8);
-    ui->cmdTop->move(ui->cmdIsometric->geometry().left() - ui->cmdTop->width() - 8, 8);
+    const int top = 8 + (isShopViewOpen() ? m_shopView->panelHeight() : 0);
+
+    ui->cmdIsometric->move(ui->glwVisualizer->width() - ui->cmdIsometric->width() - 8, top);
+    ui->cmdTop->move(ui->cmdIsometric->geometry().left() - ui->cmdTop->width() - 8, top);
     ui->cmdLeft->move(ui->glwVisualizer->width() - ui->cmdLeft->width() - 8, ui->cmdIsometric->geometry().bottom() + 8);
     ui->cmdFront->move(ui->cmdLeft->geometry().left() - ui->cmdFront->width() - 8, ui->cmdIsometric->geometry().bottom() + 8);
     ui->cmdFit->move(ui->glwVisualizer->width() - ui->cmdFit->width() - 8, ui->cmdLeft->geometry().bottom() + 8);
@@ -6518,6 +6534,11 @@ void frmMain::completeTransfer()
 
     // Show message box
     qApp->beep();
+    if (m_shop->isActive()) {
+        m_timerStateQuery.setInterval(m_settings->queryStateTime());
+        m_shop->jobDone(ui->glwVisualizer->spendTime());
+        return;
+    }
     m_timerStateQuery.stop();
     m_timerConnection.stop();
 
@@ -6663,6 +6684,7 @@ void frmMain::placeMachineBounds()
     const double z = m_settings->machineBounds().z();
     const bool below = m_shop->limits().ready() ? z < 0 : m_settings->referenceZPlus();
     m_machineBoundsDrawer->setTranslation(-m_boundsOffset + QVector3D(0, 0, below ? z : 0));
+    fitShopPicture();
 }
 
 bool frmMain::actionLessThan(const QAction *a1, const QAction *a2)

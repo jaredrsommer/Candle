@@ -95,10 +95,9 @@ class Fit(FitTest):
         self.assertMain(candle, "Pause", state="Cutting")
         self.fits(candle, OUTSIDE)
         candle.sim({"speed": 100})
-        candle.wait(candle.message_boxes, 30, "the job to finish")
+        self.finished(candle)
         lines = file_lines(job_path("outside.nc"))
         self.assertEqual([l for l in candle.received()[start:] if l in lines], lines)
-        candle.dismiss()
         self.assertMain(candle, "Start anyway", True)
 
     def test_a_click_is_for_what_the_button_said(self):
@@ -169,7 +168,7 @@ class Fit(FitTest):
         self.fits(candle, "Home to see limits")
         self.assertFalse(candle.state()["outline"]["visible"])
         self.assertRed(candle, False)
-        candle.click("shopUnlock")
+        candle.click("shopPanelUnlock")
         self.assertMain(candle, "Start", True, "Ready")
         self.fits(candle, "Home to see limits")
 

@@ -14,6 +14,7 @@ class QLabel;
 class QProgressBar;
 class QPushButton;
 class ShopController;
+class ShopPanel;
 
 // The dark screen for the machine. It covers the main window, whose own controls go on
 // living below it, and shows a ShopState. It does nothing by itself: its buttons call the
@@ -32,10 +33,13 @@ public:
     void takeVisualizer(GLWidget *visualizer);
     void takeConsole(QWidget *console);
 
+    int panelHeight() const;    // of the 3D view, covered by the panel
+
 signals:
     void openClicked();
     void classicClicked();
     void dockShown();           // a floating one, so it covers this
+    void panelPlaced();
 
 protected:
     bool eventFilter(QObject *obj, QEvent *event) override;
@@ -54,6 +58,8 @@ private:
 
     QWidget *createHeader();
     QWidget *createLeft();
+    QWidget *createSetup();
+    QWidget *createCutting();
     QWidget *createRight();
     QWidget *createFooter();
     QLayout *createAxis(int axis);
@@ -64,7 +70,7 @@ private:
     void showMain(const ShopState &state);
     void showNotice(const ShopState &state);
     void showProgress(const ShopState &state);
-    void placeConsole();
+    void placeOverView();
     void placeColumns();
 
     ShopController *m_controller = nullptr;
@@ -77,12 +83,15 @@ private:
 
     QWidget *m_axes[3];
     QLabel *m_work[3];
+    QWidget *m_setup, *m_cutting;       // one of them, below the axes
+    QLabel *m_bigPercent, *m_timeLeft, *m_line;
     QPushButton *m_zero[3], *m_zeroXY, *m_goXY;
     QList<QPushButton*> m_jog;
     QButtonGroup *m_steps, *m_speeds;
 
     GLWidget *m_visualizer = nullptr;
     QWidget *m_viewFrame, *m_consoleFrame;
+    ShopPanel *m_panel;
     QLabel *m_feed, *m_spindle;
     QPushButton *m_feedMinus, *m_feedPlus, *m_spindleMinus, *m_spindlePlus;
 

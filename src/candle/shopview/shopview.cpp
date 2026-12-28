@@ -12,13 +12,17 @@
 #include <QLabel>
 #include <QPainter>
 #include <QPaintEvent>
+#include <QLocale>
+#include <QPlainTextEdit>
 #include <QProgressBar>
+#include <QScrollBar>
 #include <QStyle>
+#include <QTimer>
 
 #include "../widgets/glwidget.h"
-#include "alarmtext.h"
 #include "shopbuttons.h"
 #include "shopcontroller.h"
+#include "shoppanel.h"
 
 namespace {
 
@@ -32,6 +36,7 @@ const QColor BACKGROUND(0x20, 0x27, 0x2d);
 const int WIDE = 1280;              // below this the left column is narrower
 const int HIGH = 800;               // and below this its rows are lower
 const int CONSOLEWIDTH = 520;
+const int GAP = 8;
 
 const QChar MINUS(0x2212);
 
@@ -180,6 +185,14 @@ void ShopView::setController(ShopController *controller)
     connect(m_spindleMinus, &QPushButton::clicked, controller, [=] { controller->changeSpindleOverride(-10); });
     connect(m_spindlePlus, &QPushButton::clicked, controller, [=] { controller->changeSpindleOverride(10); });
 
+    connect(m_panel, &ShopPanel::consoleClicked, this, [=] { m_consoleButton->setChecked(true); });
+    connect(m_panel, &ShopPanel::skipClicked, controller, &ShopController::skipError);
+    connect(m_panel, &ShopPanel::stopClicked, controller, &ShopController::stop);
+    connect(m_panel, &ShopPanel::homeClicked, controller, &ShopController::home);
+    connect(m_panel, &ShopPanel::unlockClicked, controller, &ShopController::unlock);
+    connect(m_panel, &ShopPanel::toolCommandsAnswered, controller, &ShopController::answerToolCommands);
+    connect(m_panel, &ShopPanel::messageClosed, controller, &ShopController::closeMessage);
+
     setState(controller->state());
 }
 
@@ -220,7 +233,7 @@ QWidget *ShopView::createHeader()
     foreach (QPushButton *button, QList<QPushButton*>() << m_consoleButton << m_classic) button->setFixedHeight(44);
 
     connect(m_consoleButton, &QPushButton::toggled, this, [=](bool on) {
-        placeConsole();
+        placeOverView();
         m_consoleFrame->setVisible(on);
         m_consoleFrame->raise();
     });
@@ -252,6 +265,10 @@ QLayout *ShopView::createAxis(int axis)
     m_work[axis]->setProperty("digits", true);
     m_work[axis]->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     m_zero[axis] = button<MachineButton>("shopZero" + name, tr("Zero %1").arg(name), 52, 104);
+    // The digits do not move when it goes
+    QSizePolicy policy = m_zero[axis]->sizePolicy();
+    policy.setRetainSizeWhenHidden(true);
+    m_zero[axis]->setSizePolicy(policy);
 
     QHBoxLayout *row = new QHBoxLayout(m_axes[axis]);
     plain(row, 0);
@@ -299,6 +316,37 @@ QWidget *ShopView::createLeft()
         createAxis(axis);
         column->addWidget(m_axes[axis]);
     }
+    m_setup = createSetup();
+    m_cutting = createCutting();
+    m_cutting->hide();
+    column->addWidget(m_setup, 1);
+    column->addWidget(m_cutting, 1);
+    return left;
+}
+
+QWidget *ShopView::createCutting()
+{
+    QWidget *cutting = new QWidget;
+
+    m_bigPercent = label("shopBigPercent");
+    m_timeLeft = label("shopTimeLeft");
+    m_line = label("shopLine");
+
+    QVBoxLayout *column = new QVBoxLayout(cutting);
+    plain(column, 10);
+    column->addStretch(1);
+    column->addWidget(m_bigPercent);
+    column->addWidget(m_timeLeft);
+    column->addWidget(m_line);
+    column->addStretch(1);
+    return cutting;
+}
+
+QWidget *ShopView::createSetup()
+{
+    QWidget *setup = new QWidget;
+    QVBoxLayout *column = new QVBoxLayout(setup);
+    plain(column, 0);
 
     m_zeroXY = button<MachineButton>("shopZeroXY", tr("Zero X and Y"), 48);
     m_goXY = button<MachineButton>("shopGoXY", tr("Go to X0 Y0"), 48);
@@ -338,7 +386,7 @@ QWidget *ShopView::createLeft()
         speeds->addWidget(speed);
     }
     column->addLayout(speeds);
-    return left;
+    return setup;
 }
 
 QLayout *ShopView::createOverride(const QString &title, const QString &name, QLabel *&value,
@@ -380,6 +428,7 @@ QWidget *ShopView::createRight()
     m_consoleFrame->setObjectName("shopConsoleFrame");
     (new QVBoxLayout(m_consoleFrame))->setContentsMargins(12, 12, 12, 12);
     m_consoleFrame->hide();
+    m_panel = new ShopPanel(right);
 
     QHBoxLayout *overrides = new QHBoxLayout;
     plain(overrides, 20);
@@ -456,6 +505,15 @@ void ShopView::setState(const ShopState &state)
     mark(m_fit, "fault", state.fitProblem);
 
     // Positions that are not known to be true any more are dimmed
+    // Not while it stops: what is there then stays
+    if (state.screen != ShopState::Stopping) {
+        const bool cutting = state.job && (state.screen == ShopState::Cutting
+            || state.screen == ShopState::Pausing || state.screen == ShopState::Paused);
+        m_setup->setVisible(!cutting);
+        m_cutting->setVisible(cutting);
+        for (int i = 0; i < 3; i++) m_zero[i]->setVisible(!cutting);
+    }
+
     const bool old = state.stale || state.screen == ShopState::Disconnected;
     for (int i = 0; i < 3; i++) {
         setText(m_work[i], position(state.work[i]));
@@ -481,6 +539,12 @@ void ShopView::setState(const ShopState &state)
     showMain(state);
     showNotice(state);
     showProgress(state);
+    const bool resized = m_panel->setState(state);
+    if (resized || m_panel->isHidden() != (state.panel == ShopState::NoPanel)) {
+        m_panel->setVisible(state.panel != ShopState::NoPanel);
+        placeOverView();
+        m_panel->raise();
+    }
 
     m_open->setEnabled(state.mayOpen);
     m_stop->setEnabled(state.mayStop);
@@ -533,6 +597,8 @@ void ShopView::showMain(const ShopState &state)
     case ShopState::ChangingTool:
         text = state.screen == ShopState::Pausing ? tr("Pausing")
             : state.screen == ShopState::Paused ? tr("Paused") : tr("Changing tool");
+        if (state.panel == ShopState::ErrorPanel) text = tr("Error");
+        if (state.waitingLine) text = tr("Waiting");
         main = tr("Resume");
         m_action = ResumeAction;
         enabled = state.mayResume;
@@ -545,10 +611,11 @@ void ShopView::showMain(const ShopState &state)
     setText(m_main, main);
     mark(m_main, "anyway", m_action == StartAnywayAction);
     m_main->setEnabled(enabled);
-    mark(m_stateText, "fault", state.screen == ShopState::Alarm || state.stale);
+    mark(m_stateText, "fault", state.screen == ShopState::Alarm || state.stale
+        || state.panel == ShopState::ErrorPanel);
 
     // Hidden only after the others are shown, or the focus would leave the row
-    m_unlock->setVisible(state.screen == ShopState::Locked || state.screen == ShopState::Alarm);
+    m_unlock->setVisible(state.screen == ShopState::Locked);
     m_unlock->setEnabled(state.mayUnlock);
     m_raiseZ->setVisible(state.screen == ShopState::Stopped);
     m_raiseZ->setEnabled(state.mayRaiseZ);
@@ -558,10 +625,9 @@ void ShopView::showNotice(const ShopState &state)
 {
     QStringList texts;
     if (state.stale) texts << tr("The machine does not answer. What is shown here may be old.");
-    if (state.screen == ShopState::Alarm) texts << alarmText(state.alarm);
     if (!state.notice.isEmpty()) texts << state.notice;
 
-    mark(m_notice, "fault", state.stale || state.screen == ShopState::Alarm);
+    mark(m_notice, "fault", state.stale);
     setText(m_notice, texts.join('\n'));
     m_notice->setVisible(!texts.isEmpty());
 }
@@ -572,6 +638,9 @@ void ShopView::showProgress(const ShopState &state)
 
     setText(m_percent, QString("%1%").arg(int(done * 100)));
     m_progress->setValue(int(done * PROGRESSSTEPS));
+    setText(m_bigPercent, m_percent->text());
+    setText(m_timeLeft, tr("%1 left").arg(duration(state.remaining)));
+    setText(m_line, tr("Line %1 of %2").arg(QLocale().toString(state.line), QLocale().toString(state.lines)));
     if (!state.hasProgram) setText(m_time, QString());
     else if (state.line == 0) setText(m_time, tr("About %1").arg(duration(state.remaining)));
     else setText(m_time, tr("%1 done, %2 left").arg(duration(state.elapsed), duration(state.remaining)));
@@ -608,11 +677,32 @@ void ShopView::placeColumns()
     }
 }
 
-void ShopView::placeConsole()
+// The panel is above the 3D view, and the console below the panel: that shows what the
+// controller answered, and the panel what can be done
+int ShopView::panelHeight() const
+{
+    return m_panel->isHidden() ? 0 : m_panel->height();
+}
+
+void ShopView::placeOverView()
 {
     QRect place = m_viewFrame->geometry();
+    if (!m_panel->isHidden()) {
+        QRect panel = place;
+        panel.setHeight(m_panel->heightForWidth(place.width()));
+        m_panel->setGeometry(panel);
+        place.setTop(panel.bottom() + 1 + GAP);
+    }
     place.setLeft(qMax(place.left(), place.right() - CONSOLEWIDTH + 1));
+
+    // Its last line stays in sight when it gets smaller
+    QPlainTextEdit *console = m_consoleFrame->findChild<QPlainTextEdit*>();
+    QScrollBar *bar = console ? console->verticalScrollBar() : nullptr;
+    const bool atEnd = bar && bar->value() == bar->maximum();
     m_consoleFrame->setGeometry(place);
+    if (atEnd) QTimer::singleShot(0, bar, [=] { bar->setValue(bar->maximum()); });
+
+    emit panelPlaced();
 }
 
 void ShopView::paintEvent(QPaintEvent *event)
@@ -642,7 +732,7 @@ void ShopView::hideEvent(QHideEvent *event)
 
 bool ShopView::eventFilter(QObject *obj, QEvent *event)
 {
-    if (obj == m_viewFrame && event->type() == QEvent::Resize) placeConsole();
+    if (obj == m_viewFrame && event->type() == QEvent::Resize) placeOverView();
     if (isHidden()) return QWidget::eventFilter(obj, event);
 
     switch (event->type()) {
@@ -672,8 +762,8 @@ bool ShopView::eventFilter(QObject *obj, QEvent *event)
         }
         break;
     case QEvent::Close:
-        // In the middle of loadFile()
-        if (obj == parentWidget() && m_state.loading) {
+        // In the middle of loadFile(), or of a job. No question here: it would be in front of Stop
+        if (obj == parentWidget() && m_controller && !m_controller->mayClose()) {
             event->ignore();
             return true;
         }

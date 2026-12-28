@@ -177,6 +177,10 @@ void ShopController::setActive(bool active)
     if (m_active == active) return;
 
     m_active = active;
+    if (!active) {
+        m_questions.endAll(ShopQuestions::ViewSwitched);
+        closeMessage();
+    }
     m_silentTicks = 0;
     // First: ending a job would switch keyboard control on again, and it be refused
     // before switchJogging() has seen that it was on
@@ -200,6 +204,7 @@ void ShopController::home()
 {
     if (!mayHome()) return;
 
+    closeMessage();
     ask(HomeRequest);
     notify();
 }
@@ -290,6 +295,7 @@ void ShopController::jogStart(QVector3D direction)
 
     for (int i = 0; i < 3; i++) direction[i] = direction[i] > 0 ? 1 : direction[i] < 0 ? -1 : 0;
     if (!direction.isNull() && mayStartJog()) {
+        closeMessage();
         m_jogDirection = direction;
         m_jogStep = m_step;
         m_jogFeed = JOGSPEEDS[m_jogSpeed];
@@ -331,6 +337,7 @@ void ShopController::zero(QString axes)
 
     if (!mayZero() || !valid.match(axes).hasMatch()) return;
 
+    closeMessage();
     m_main->sendCommand(QString("G10 L20 P%1 %2").arg(m_coordinateSystem.mid(1).toInt() - 53).arg(axes),
         -1, m_main->m_settings->showUICommands());
     notify();
@@ -340,6 +347,7 @@ void ShopController::goToXY0()
 {
     if (!mayGoToXY0()) return;
 
+    closeMessage();
     // Never down, and never into the end of travel
     m_safeHeight = qMax<double>(m_position.z(),
         qMin<double>(m_workOffset.z() + SAFEHEIGHT, m_limits.max().z() - MachineLimits::CLEARANCE));
@@ -356,6 +364,7 @@ void ShopController::raiseZ()
 {
     if (!mayRaiseZ()) return;
 
+    closeMessage();
     const double distance = m_limits.jogDistance(2, 1, m_position.z(), RAISE);
     m_jogs = 0;                 // no press sent this
     if (distance >= SMALLEST) sendJog("G91Z" + number(distance), QVector3D(0, 0, 1), ZSPEED);
@@ -483,6 +492,7 @@ void ShopController::settingsReceived()
 void ShopController::programLoading()
 {
     m_dropped = false;
+    closeMessage();
     if (m_active) {
         // What was wanted before must not start in the middle
         m_request = NoRequest;
@@ -650,6 +660,7 @@ void ShopController::statusLine(const QString &line)
     m_statusTime = m_clock.elapsed();
     m_silentTicks = 0;
     m_idleReports = m_deviceState == frmMain::DeviceIdle ? m_idleReports + 1 : 0;
+    m_errorReports++;
     m_justReset = false;
     m_moveAnswered = false;
     // A report that cannot be read does not say that a jog is over
@@ -709,6 +720,7 @@ void ShopController::answerLine(bool ok)
 
     const QString command = words(m_main->m_commands.first().command);
 
+    if (!ok && m_main->m_commands.first().tableIndex > -1) m_lineRefused = true;
     if (ok && changesZero(command)) m_offsetKnown = false;
 
     if (command.startsWith('$')) {
@@ -994,6 +1006,8 @@ void ShopController::endJob()
 void ShopController::cutOff()
 {
     m_stops++;
+    m_questions.endAll(ShopQuestions::Stopped);
+    closeMessage();
     m_jogEnding = false;        // the jog ends with everything else
     dropJog();                  // and only a fresh press starts another
 
@@ -1276,6 +1290,7 @@ void ShopController::onSenderStateChanged(int state)
 {
     if (state == frmMain::SenderTransferring) {
         m_stopped = false;
+        closeMessage();
         m_notice.clear();
         if (!m_restoreSystem.isEmpty()) {
             // Started from the classic view, too soon
@@ -1284,6 +1299,8 @@ void ShopController::onSenderStateChanged(int state)
         }
     } else if (state == frmMain::SenderStopped) {
         m_held = false;
+        m_lineRefused = false;
+        closeMessage();
     }
     notify();
 }
@@ -1326,7 +1343,8 @@ bool ShopController::isProgramReadable() const
 // Whether m_fit is about what would happen now
 bool ShopController::isFitKnown() const
 {
-    if (!m_active || !isSizeKnown() || !m_limits.ready() || isHoming() || !isProgramReadable()) return false;
+    if (!m_active || !isSizeKnown() || !m_limits.ready() || isHoming() || !isProgramReadable()
+            || m_lineRefused) return false;
 
     // A job that runs was checked, and nothing it may change unnoticed is left then
     if (m_main->m_senderState == frmMain::SenderStopped || m_main->m_senderState == frmMain::SenderChangingTool) {
@@ -1530,6 +1548,7 @@ bool ShopController::mayResume() const
 
     const ShopState::Screen current = screen();
     if (current != ShopState::Paused && current != ShopState::ChangingTool) return false;
+    if (m_questions.current() != ShopQuestions::None) return false;
     if (m_hold.phase() == HoldSequence::Paused) return true;
 
     // A jog during the tool change: Grbl refuses the program's lines until it is over
@@ -1668,6 +1687,8 @@ ShopState::Screen ShopController::screen() const
     if (m_alarm) return ShopState::Alarm;
     if (m_main->m_sdRun) return ShopState::RunningFromSd;
 
+    if (m_questions.current() == ShopQuestions::Error)
+        return m_deviceState == frmMain::DeviceHold0 ? ShopState::Paused : ShopState::Pausing;
     if (m_hold.phase() == HoldSequence::Pausing) return ShopState::Pausing;
     if (m_hold.phase() == HoldSequence::Paused) return ShopState::Paused;
 
@@ -1687,7 +1708,8 @@ ShopState::Screen ShopController::screen() const
         break;
     }
 
-    if (m_main->m_senderState == frmMain::SenderChangingTool) return ShopState::ChangingTool;
+    if (m_main->m_senderState == frmMain::SenderChangingTool
+            || m_questions.current() == ShopQuestions::ToolCommands) return ShopState::ChangingTool;
     if (m_main->m_senderState == frmMain::SenderPaused) return ShopState::Paused;
     if (m_main->m_senderState != frmMain::SenderStopped) return ShopState::Cutting;
 
@@ -1723,10 +1745,18 @@ ShopState ShopController::state() const
     } else if (isFitKnown()) {
         s.fit = m_notChecked.isEmpty() ? fitText(m_fit, m_limits) : m_notChecked;
         s.fitProblem = m_fit.checked && !m_fit.fits;
+    } else if (m_lineRefused) {
+        s.fit = tr("Fit not checked: a line was refused");
     }
     s.jogStep = m_step;
     s.jogSpeed = m_jogSpeed;
     s.alarm = m_alarm;
+    s.panel = panel();
+    s.errors = m_errors;
+    s.waitingLine = waitingLine();
+    s.messageTitle = m_messageTitle;
+    s.messageText = m_messageText;
+    s.job = m_main->m_senderState != frmMain::SenderStopped;
     s.notice = m_notice;
     if (m_dropped) s.notice = (tr("The file was not opened: it was aborted.") + ' ' + m_notice).trimmed();
     s.coordinateSystem = m_restoreSystem.isEmpty() ? m_coordinateSystem : m_restoreSystem;
@@ -1756,6 +1786,7 @@ ShopState ShopController::state() const
     s.mayRaiseZ = mayRaiseZ();
     s.mayOverride = mayOverride();
     s.mayOpen = mayOpen();
+    s.maySkip = maySkip();
 
     return s;
 }

@@ -22,6 +22,10 @@ public:
     void addDrawable(ShaderDrawable *drawable);
     void updateModelBounds(ShaderDrawable *drawable);
     void fitDrawable(ShaderDrawable *drawable = NULL);
+    // All of a box, as it is seen from the present side. isMoved(): not any more, by the user
+    void fitBox(const QVector3D &low, const QVector3D &high);
+    bool isMoved() const { return m_moved; }
+    QRectF onScreen(const QVector3D &low, const QVector3D &high) const;     // of a box, in pixels
     bool antialiasing() const;
     void setAntialiasing(bool antialiasing);
 
@@ -173,6 +177,7 @@ private:
 
     bool m_updating;
     bool m_infoVisible = true;
+    bool m_moved = false;
 
     bool m_paced = false;
     FramePacer m_pacer;

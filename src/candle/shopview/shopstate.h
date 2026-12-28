@@ -26,6 +26,17 @@ struct ShopState
         RunningFromSd
     };
 
+    // What is said over the 3D view. The first of these that is so
+    enum Panel {
+        NoPanel,
+        AlarmPanel,
+        ErrorPanel,             // lines of the program were refused: skip them, or stop
+        ToolCommandsPanel,      // whether to send the tool change commands
+        WaitingPanel,           // M0: the program waits for the operator, and not for a pause to end
+        ToolChangePanel,        // M6: until resume
+        MessagePanel            // the job is done, for example
+    };
+
     Screen screen = Disconnected;
     QVector3D work, machine;
     bool homed = false;         // the machine position can be trusted
@@ -33,6 +44,11 @@ struct ShopState
     bool hasProgram = false;
     QString file, coordinateSystem, notice;
     int alarm = 0;              // Grbl's code, 0 for none
+    Panel panel = NoPanel;
+    QString errors;             // refused lines, as frmMain lists them
+    int waitingLine = 0;        // of the M0
+    QString messageTitle, messageText;
+    bool job = false;           // a program is being sent, whatever else goes on
     int line = 0, lines = 0;
     QTime elapsed, remaining;
     bool sizeKnown = false;     // the controller told the machine's travel
@@ -49,7 +65,7 @@ struct ShopState
     // Whether the controller would do it now. A button is enabled only if it would
     bool mayHome = false, mayUnlock = false, mayStart = false, mayPause = false, mayResume = false;
     bool mayStop = false, mayJog = false, mayZero = false, mayGoToXY0 = false, mayRaiseZ = false;
-    bool mayOverride = false, mayOpen = false;
+    bool mayOverride = false, mayOpen = false, maySkip = false;
 };
 
 #endif // SHOPSTATE_H

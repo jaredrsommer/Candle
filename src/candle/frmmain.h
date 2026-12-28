@@ -500,6 +500,12 @@ private:
     void applyShopLook();
     void restoreClassicLook();
     void updateColors();
+    int askAboutError(const QString &errors);       // a button of m_senderErrorBox
+    void fitShopPicture(bool anyway = false);       // the job, and the machine if it is known
+    QList<QVector3D> shopPicture();
+    bool m_shopFitted = false;
+    QVector3D m_fittedLow, m_fittedHigh;            // what was fitted last
+    QSize m_fittedSize;
 
     // Futures
     QFuture<void> m_updateParserFuture;

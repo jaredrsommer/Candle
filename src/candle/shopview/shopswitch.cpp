@@ -5,6 +5,7 @@
 
 #include <QDockWidget>
 #include <QLayout>
+#include <QMessageBox>
 #include <QProgressDialog>
 #include <QSettings>
 #include <QThread>
@@ -82,6 +83,8 @@ void frmMain::setShopView(bool on)
             if (m_shop->state().mayOpen) on_cmdFileOpen_clicked();
         });
         connect(m_shopView, &ShopView::dockShown, this, &frmMain::hideFloatingDocks);
+        connect(m_shopView, &ShopView::panelPlaced, this, &frmMain::placeVisualizerButtons);
+        connect(ui->glwVisualizer, &GLWidget::resized, this, [=] { fitShopPicture(); });
     }
 
     if (on) {
@@ -119,6 +122,9 @@ void frmMain::setShopView(bool on)
         takeBack(ui->fraConsole, m_consolePlaceholder);
         restoreClassicLook();
         setMinimumSize(m_classicMinimumSize);
+        // As it was, unless the user has moved it
+        if (m_shopFitted && !ui->glwVisualizer->isMoved()) ui->glwVisualizer->fitDrawable(m_currentDrawer);
+        m_shopFitted = false;
         foreach (const QPointer<QDockWidget> &dock, m_hiddenDocks) if (dock) dock->show();
         m_hiddenDocks.clear();
     }
@@ -226,6 +232,61 @@ void frmMain::finishShopLoad()
     // Unless nothing is left of it
     if (isShopViewOpen() && m_viewParser.getLineSegments()->count()) m_codeDrawer->usePrepared();
     m_shop->programLoaded();
+    fitShopPicture(true);
+}
+
+// A box that is asked for anew all the time, but the picture is moved only when it has to be:
+// not in a job, nor when the user has moved it
+void frmMain::fitShopPicture(bool anyway)
+{
+    if (!isShopViewOpen() || m_programLoading || m_updateParserFuture.isRunning()
+            || m_currentDrawer != m_codeDrawer) return;
+    if (!anyway && (m_senderState != SenderStopped || ui->glwVisualizer->isMoved())) return;
+
+    const QList<QVector3D> corners = shopPicture();
+    if (corners.isEmpty()) return;
+
+    QVector3D low = corners.first(), high = low;
+    foreach (const QVector3D &corner, corners) {
+        for (int i = 0; i < 3; i++) {
+            low[i] = qMin(low[i], corner[i]);
+            high[i] = qMax(high[i], corner[i]);
+        }
+    }
+    const QSize size = ui->glwVisualizer->size();
+    if (!anyway && m_shopFitted && low == m_fittedLow && high == m_fittedHigh && size == m_fittedSize) return;
+
+    m_shopFitted = true;
+    m_fittedLow = low;
+    m_fittedHigh = high;
+    m_fittedSize = size;
+    ui->glwVisualizer->fitBox(low, high);
+}
+
+// Two opposite corners of the job, and then of the machine's outline
+QList<QVector3D> frmMain::shopPicture()
+{
+    QList<QVector3D> corners;
+    if (m_viewParser.getLineSegments()->count()) {
+        corners << Util::nAssign(m_codeDrawer->getViewLowerBounds()) << Util::nAssign(m_codeDrawer->getViewUpperBounds());
+    }
+    if (m_machineBoundsDrawer->visible()) {
+        const QRectF border = m_machineBoundsDrawer->borderRect();
+        const QVector3D shift = m_machineBoundsDrawer->translation().column(3).toVector3D();
+        corners << QVector3D(border.topLeft()) + shift << QVector3D(border.bottomRight()) + shift;
+    }
+    return corners;
+}
+
+// In the view that is open. If that is closed meanwhile, the other one asks
+int frmMain::askAboutError(const QString &errors)
+{
+    while (m_shop->isActive()) {
+        const ShopController::ErrorChoice choice = m_shop->askError(errors);
+        if (choice != ShopController::ViewSwitched)
+            return choice == ShopController::SkipAndResume ? QMessageBox::Ignore : QMessageBox::Abort;
+    }
+    return m_senderErrorBox->exec();
 }
 
 // Of the 3D view and the console. The settings keep the colors of the classic view: they
