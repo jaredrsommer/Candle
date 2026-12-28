@@ -481,9 +481,12 @@ private:
     QString m_classicVisualizerStyle;
     struct ButtonSize { QSize size, minimum, maximum, icon; };
     QMap<QAbstractButton*, ButtonSize> m_classicButtonSizes;
+    QList<QPointer<QDockWidget>> m_hiddenDocks;     // floating, hidden while the shop view is open
     void setShopView(bool on);
     bool isShopViewOpen() const;
     bool visualizerVisible() const;
+    void hideFloatingDocks();
+    QByteArray saveLayout();
     void loadShopView();
     void saveShopView();
     void applyShopLook();

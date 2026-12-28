@@ -35,6 +35,7 @@ public:
 signals:
     void openClicked();
     void classicClicked();
+    void dockShown();           // a floating one, so it covers this
 
 protected:
     bool eventFilter(QObject *obj, QEvent *event) override;

@@ -716,6 +716,99 @@ class Switching(ViewTest):
         return True
 
 
+class FloatingDocks(ViewTest):
+    """A dock torn off the main window is a window of its own, above it."""
+
+    def windows(self, candle):
+        """The floating docks there are to see: name -> place."""
+        return {w["name"]: w["rect"] for w in
+                json.loads(candle.tool("ui_tree", maxNodes=2000))["windows"]
+                if w["class"] == "QDockWidget" and w.get("visible", True)}
+
+    def tear_off(self, candle, x, name):
+        x.point(name, corner=(30, 8))
+        for _ in range(2):
+            x.button(True)
+            x.button(False)
+        candle.wait(lambda: name in self.windows(candle), what=f"{name} to float")
+        x.focus()
+
+    def classic(self, candle, on=True):
+        candle.click("shopClassic") if on else candle.trigger("actViewShop")
+        candle.wait(lambda: candle.shop_state()["active"] != on, what="the other view")
+
+    def assertStopWorks(self, candle, x):
+        """By a real click while cutting."""
+        self.assertMain(candle, "Start")
+        candle.sim({"speed": REAL})
+        candle.click("shopMain")
+        self.cutting(candle)
+        since = len(self.marks(candle))
+        x.click("shopStop")
+        self.assertStoppedCleanly(candle, since)
+
+    def test_stop_is_on_top(self):
+        candle = self.candle(active=False)
+        x = self.xinput(candle)
+        self.tear_off(candle, x, "dockDevice")
+        before = self.windows(candle), x.windows()
+        self.assertEqual(len(before[1]), 2)
+        self.classic(candle, False)
+        self.assertEqual(self.windows(candle), {})
+        self.assertEqual(len(x.windows()), 1)
+        self.assertStopWorks(candle, x)
+        self.classic(candle)
+        self.assertEqual((self.windows(candle), x.windows()), before)
+        self.assertTrue(candle.visible("cmdHome"))
+
+    def test_the_layout_is_kept(self):
+        # as a restart of the classic view keeps it
+        candle = self.candle(active=False)
+        x = self.xinput(candle)
+        self.tear_off(candle, x, "dockDevice")
+        candle.restart()
+        before = self.windows(candle), x.windows()
+        self.assertEqual(list(before[0]), ["dockDevice"])
+        self.classic(candle, False)
+        for _ in range(2):
+            candle.restart()
+            self.assertTrue(candle.shop_state()["active"])
+            self.assertEqual(self.windows(candle), {})
+            self.assertEqual(len(x.windows()), 1)
+        x = self.xinput(candle)
+        candle.shop("home")
+        candle.load("small.nc")
+        self.assertStopWorks(candle, x)
+        self.classic(candle)
+        self.assertEqual((self.windows(candle), x.windows()), before)
+        candle.restart()
+        self.assertEqual((self.windows(candle), x.windows()), before)
+
+    def test_shown_while_the_view_is_open(self):
+        candle = self.scripted(active=False)
+
+        def dock(code):
+            candle.tool("ui_set", objectName="txtTestScript", value="var all = QApplication.topLevelWidgets();"
+                        "for (var i = 0; i < all.length; i++)"
+                        f"if (all[i].objectName == 'frmMain') all[i].dockDevice.{code};")
+            candle.click("cmdTestScript")
+        self.classic(candle, False)
+        dock("floating = true")
+        self.assertEqual(self.windows(candle), {})
+        self.classic(candle)
+        self.assertEqual(list(self.windows(candle)), ["dockDevice"])
+        dock("visible = false")
+        candle.wait(lambda: not self.windows(candle), what="the dock to go")
+        self.classic(candle, False)
+        self.classic(candle)
+        self.assertEqual(self.windows(candle), {})      # what was hidden stays it
+        self.classic(candle, False)
+        dock("visible = true")
+        self.assertEqual(self.windows(candle), {})
+        self.classic(candle)
+        self.assertEqual(list(self.windows(candle)), ["dockDevice"])
+
+
 class Layout(ViewTest):
     def test_everything_fits(self):
         candle = self.view()

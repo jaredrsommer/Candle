@@ -3710,7 +3710,7 @@ void frmMain::storeSettings()
 
     set->setValue("hiddenPanels", hiddenPanels);
     set->setValue("collapsedPanels", collapsedPanels);
-    set->setValue("formState", saveState());
+    set->setValue("formState", saveLayout());
 
     // Save script variables
     QScriptEngine e;

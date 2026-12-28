@@ -34,6 +34,17 @@ class _KeyEvent(ctypes.Structure):
                 ("same_screen", ctypes.c_int)]
 
 
+class _Attributes(ctypes.Structure):
+    _fields_ = [(name, ctypes.c_int) for name in ("x", "y", "width", "height", "border", "depth")] + [
+        ("visual", ctypes.c_void_p), ("root", ctypes.c_ulong), ("c_class", ctypes.c_int),
+        ("bit_gravity", ctypes.c_int), ("win_gravity", ctypes.c_int), ("backing_store", ctypes.c_int),
+        ("backing_planes", ctypes.c_ulong), ("backing_pixel", ctypes.c_ulong),
+        ("save_under", ctypes.c_int), ("colormap", ctypes.c_ulong), ("map_installed", ctypes.c_int),
+        ("map_state", ctypes.c_int), ("all_event_masks", ctypes.c_long),
+        ("your_event_mask", ctypes.c_long), ("do_not_propagate_mask", ctypes.c_long),
+        ("override_redirect", ctypes.c_int), ("screen", ctypes.c_void_p)]
+
+
 class XInput:
     def __init__(self, candle):
         self.candle = candle
@@ -74,6 +85,21 @@ class XInput:
             best = max(best, (w.value * h.value, window, x.value, y.value))
         self.x.XFree(children)
         return best[1:]
+
+    def windows(self):
+        """Where the windows on the screen are: a list of [x, y, width, height]."""
+        root, parent, count = ctypes.c_ulong(), ctypes.c_ulong(), ctypes.c_uint()
+        children = ctypes.POINTER(ctypes.c_ulong)()
+        self.x.XQueryTree(self.display, self.root, ctypes.byref(root), ctypes.byref(parent),
+                          ctypes.byref(children), ctypes.byref(count))
+        found = []
+        for i in range(count.value):
+            a = _Attributes()
+            self.x.XGetWindowAttributes(self.display, ctypes.c_ulong(children[i]), ctypes.byref(a))
+            if a.map_state == 2:                # IsViewable
+                found.append([a.x, a.y, a.width, a.height])
+        self.x.XFree(children)
+        return found
 
     def focus(self):
         """Give the keyboard to Candle's main window."""

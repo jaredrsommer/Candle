@@ -5,6 +5,7 @@
 #include <QAction>
 #include <QApplication>
 #include <QButtonGroup>
+#include <QDockWidget>
 #include <QFile>
 #include <QFontDatabase>
 #include <QGridLayout>
@@ -647,6 +648,12 @@ bool ShopView::eventFilter(QObject *obj, QEvent *event)
     case QEvent::Resize:
         if (obj == parentWidget()) setGeometry(parentWidget()->rect());
         break;
+    case QEvent::ShowToParent: {
+        // It was just shown, or torn off
+        QDockWidget *dock = qobject_cast<QDockWidget*>(obj);
+        if (dock && dock->isFloating() && !dock->isHidden()) emit dockShown();
+        break;
+    }
     case QEvent::DragEnter:
     case QEvent::DragMove:
     case QEvent::Drop:

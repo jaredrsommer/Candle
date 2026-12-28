@@ -3,6 +3,7 @@
 // The part of frmMain that opens and closes the shop view. It is here to keep
 // frmmain.cpp close to upstream's.
 
+#include <QDockWidget>
 #include <QLayout>
 #include <QSettings>
 
@@ -73,6 +74,7 @@ void frmMain::setShopView(bool on)
         connect(m_shopView, &ShopView::openClicked, this, [=] {
             if (m_shop->state().mayOpen) on_cmdFileOpen_clicked();
         });
+        connect(m_shopView, &ShopView::dockShown, this, &frmMain::hideFloatingDocks);
     }
 
     if (on) {
@@ -98,6 +100,7 @@ void frmMain::setShopView(bool on)
         m_shopView->show();
         m_shopView->raise();
         m_shopView->setFocus();
+        hideFloatingDocks();
         applyShopLook();
     } else {
         // Hidden first: that lets go of a jog button
@@ -109,10 +112,35 @@ void frmMain::setShopView(bool on)
         takeBack(ui->fraConsole, m_consolePlaceholder);
         restoreClassicLook();
         setMinimumSize(m_classicMinimumSize);
+        foreach (const QPointer<QDockWidget> &dock, m_hiddenDocks) if (dock) dock->show();
+        m_hiddenDocks.clear();
     }
 
     ui->glwVisualizer->setUpdatesEnabled(!isMinimized() && visualizerVisible());
     placeVisualizerButtons();
+}
+
+// A floating dock is a window of its own, above this one: it would cover the view, Stop
+// included, and its buttons would still work
+void frmMain::hideFloatingDocks()
+{
+    foreach (QDockWidget *dock, findChildren<QDockWidget*>()) {
+        if (!dock->isFloating() || dock->isHidden()) continue;
+        dock->hide();
+        if (!m_hiddenDocks.contains(dock)) m_hiddenDocks << dock;
+    }
+}
+
+// The layout of the classic view, to be saved from either view
+QByteArray frmMain::saveLayout()
+{
+    // saveState() writes down whether a dock is hidden, which it asks this attribute
+    foreach (const QPointer<QDockWidget> &dock, m_hiddenDocks)
+        if (dock) dock->setAttribute(Qt::WA_WState_Hidden, false);
+    const QByteArray state = saveState();
+    foreach (const QPointer<QDockWidget> &dock, m_hiddenDocks)
+        if (dock) dock->setAttribute(Qt::WA_WState_Hidden);
+    return state;
 }
 
 void frmMain::loadShopView()
