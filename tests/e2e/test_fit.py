@@ -13,7 +13,7 @@ import time
 import unittest
 
 from harness import G54, G55, file_lines
-from test_stop_pause import REAL, SLOW, job_path
+from test_stop_pause import REAL, SLOW, install_with_plugin, job_path
 from test_view import ViewTest, pixels
 
 MINUS = "\u2212"
@@ -37,6 +37,9 @@ class FitTest(ViewTest):
             return (state["fit"], state["fitProblem"]) == (text, text.startswith("Goes")) \
                 and candle.text("shopFit") == text
         candle.wait(shown, timeout, f"the text {text!r}, not {candle.text('shopFit')!r}")
+
+    def scripted_view(self, **options):
+        return self.ready_view(binary=install_with_plugin(), **options)
 
     def start_says(self, candle, text):
         candle.wait(lambda: candle.text("shopMain") == text, 5, f"the button {text}")
@@ -209,6 +212,24 @@ class Fit(FitTest):
         candle.home()
         self.fits(candle, OUTSIDE)
         self.assertLess(abs(self.outline_width(candle) - 300), 0.01)
+
+    def test_the_size_is_changed_by_a_line_past_the_sender(self):
+        candle = self.scripted_view(job="outside.nc")
+        self.fits(candle, OUTSIDE)
+        for lines, text in (("$130=500", FITS), ("G4 P0.01\\n$130=250.0", "Goes 170 mm past X+")):
+            with self.subTest(lines):
+                asked = candle.received().count("$$")
+                self.run_script(candle, f'app.device.sendRuntimeCommand("{lines}\\n");')
+                candle.wait(lambda: candle.received().count("$$") > asked, what="the question")
+                self.fits(candle, text)
+        # The answer to a question from before the line is old
+        candle.sim({"speed": 0})
+        candle.tool("gcode_send", commands=["G4 P0.5", "$$"], waitMs=0)
+        candle.wait(lambda: candle.received()[-1] == "$$", what="the question")
+        self.run_script(candle, 'app.device.sendRuntimeCommand("$130=500\\n");')
+        candle.sim({"speed": SLOW})
+        self.fits(candle, FITS)
+        candle.click("shopClassic")
 
     def test_nothing_is_asked_during_a_job(self):
         candle = self.ready_view()

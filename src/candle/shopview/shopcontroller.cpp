@@ -476,7 +476,7 @@ void ShopController::settingsReceived()
 {
     const QMap<int, float> &settings = m_main->m_settings->deviceSettings();
     m_limits.setTravel(QVector3D(settings.value(130), settings.value(131), settings.value(132)));
-    m_sizeWanted = false;
+    if (m_oldAnswers > 0) m_oldAnswers--; else m_sizeWanted = false;
     notify();
 }
 
@@ -586,6 +586,15 @@ void ShopController::runtimeCommandSent(const QString &command)
     m_placeChanged = true;
     m_systemAnswered = true;
     m_idleReports = 0;
+
+    foreach (const QString &part, command.split(QRegularExpression("[\r\n]"))) {
+        if (!changesSize(words(part))) continue;
+        m_sizeWanted = true;
+        // Asked before that, and not answered yet
+        m_oldAnswers = 0;
+        foreach (const CommandAttributes &ca, m_main->m_commands) m_oldAnswers += words(ca.command) == "$$";
+        m_main->updateMachineBounds();
+    }
 
     // Chosen by somebody else: that one stays
     if (!m_restoreSystem.isEmpty() && !systemOf(words(command)).isEmpty()) {
@@ -947,6 +956,7 @@ void ShopController::askForSize()
 {
     if (!m_active || !m_sizeWanted || m_deviceState != frmMain::DeviceIdle || !isSettled() || isHoming()
             || stopping() || m_held || m_request != NoRequest || !m_restoreSystem.isEmpty()
+            || (m_rawLines && m_idleReports < 2)        // its "ok" must not be taken for the answer
             || m_goTo != NotGoing || !isJogOver() || m_main->m_senderState != frmMain::SenderStopped
             || !m_main->m_commands.isEmpty() || !m_main->m_queue.isEmpty()) return;
 
@@ -1081,7 +1091,7 @@ void ShopController::startJog()
         m_jogWaiting = false;
         return;
     }
-    if (m_jogEnding || !isPlaceKnown() || m_sizeWanted) return;
+    if (m_jogEnding || !isPlaceKnown() || isSizeChanging()) return;
 
     const bool hold = m_jogStep == 0;
     if (isJogOver()) {
@@ -1212,6 +1222,7 @@ void ShopController::forgetOffsets(bool restore)
     }
 
     m_restoreSent = false;
+    m_oldAnswers = 0;
     m_coordinateSystem = "G54";
     m_temporaryZero = false;
     m_offsetKnown = false;
@@ -1417,6 +1428,14 @@ bool ShopController::isJogPending() const
     foreach (const CommandAttributes &ca, m_main->m_commands)
         if (ca.command.startsWith("$J", Qt::CaseInsensitive)) return true;
     return false;
+}
+
+// By a line that is not answered yet, or since the settings were read
+bool ShopController::isSizeChanging() const
+{
+    foreach (const CommandAttributes &ca, m_main->m_commands) if (changesSize(words(ca.command))) return true;
+    foreach (const CommandQueue &cq, m_main->m_queue) if (changesSize(words(cq.command))) return true;
+    return m_sizeWanted;
 }
 
 // Sent or about to be, and no report says yet that it is over

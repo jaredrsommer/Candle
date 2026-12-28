@@ -640,7 +640,7 @@ private slots:
             bool absolute = true;
             Reader reader = Followed;
             bool same = true;
-            QString program = "G21 G90 G54\nG0 X30 Y80 Z5\n";
+            QString program = "G21 G90 G54 F500\nG0 X30 Y80 Z5\n";
             QStringList changed;
             for (int l = 0; l < 3; l++) {
                 QString line = good[random.bounded(good.count())];
@@ -794,6 +794,106 @@ private slots:
         GcodeViewParse p;
         parse(p, program);
         QCOMPARE(p.notes().unclear(), unclear);
+    }
+
+    void refusedLines_data()
+    {
+        QTest::addColumn<QString>("line");
+        QTest::addColumn<QString>("unclear");
+
+        // After G21 G90 G17 and a G0
+        QTest::newRow("no feed") << "G1 X20" << "G1";
+        QTest::newRow("a feed of 0") << "G1 X20 F0" << "G1";
+        QTest::newRow("a feed that is taken back") << "G1 X20 F500\nX30 F0" << "X30";
+        QTest::newRow("a feed on another line") << "F500\nG1 X20\nY20" << "";
+        QTest::newRow("an arc without a feed") << "G2 X20 Y10 I5 J0" << "G2";
+        QTest::newRow("only the mode, without a feed") << "G1" << "G1";
+        QTest::newRow("a rapid") << "G0 X20" << "";
+        QTest::newRow("a feed move in machine coordinates") << "G53 G1 X-100" << "G1";
+        QTest::newRow("a full circle without an end") << "G2 I5 J0 F500" << "G2";
+        QTest::newRow("only the mode of an arc") << "G2 F500" << "G2";
+        QTest::newRow("an arc that only sinks") << "G2 Z2 I5 J0 F500" << "G2";
+        QTest::newRow("a full circle") << "G2 X10 Y10 I5 J0 F500" << "";
+        QTest::newRow("a dwell without a time") << "G4" << "G4";
+        QTest::newRow("a dwell") << "G4 P1" << "";
+        QTest::newRow("inverse time") << "G93" << "G93";
+        QTest::newRow("two spindle codes") << "M3 M5" << "M5";
+        QTest::newRow("two coolant codes") << "M7 M8" << "M8";
+        QTest::newRow("two ends") << "M0 M30" << "M30";
+        QTest::newRow("of different kinds") << "M5 M9 M0" << "";
+        QTest::newRow("a move and G80") << "G0 G80" << "G80";
+        QTest::newRow("a dwell and a place of the machine") << "G4 P1 G53" << "G53";
+        QTest::newRow("two stored places") << "G28.1 G30.1" << "G30.1";
+        QTest::newRow("twice the same") << "G40 G40" << "G40";
+        QTest::newRow("a move and a stored place") << "G0 G28 Z5" << "G28";
+        QTest::newRow("a move and G49") << "G49 G0 Z5" << "G0";
+        QTest::newRow("G49 and a place") << "G49 Z5" << "Z5";
+        QTest::newRow("a header") << "G17 G21 G40 G49 G54 G80 G90 G94" << "";
+        QTest::newRow("a stored place after G80") << "G80\nG28 Z5" << "Z5";
+        QTest::newRow("G53 after an arc") << "G2 X10 Y10 I5 J0 F500\nG53" << "G53";
+        QTest::newRow("modes with a tool change") << "M6 T2 G91" << "M6";
+        QTest::newRow("a feed with a tool change") << "M6 T2 F500" << "M6";
+        const QString longest = "G1 X20.0000 F500" + QString("0").repeated(65);
+        QTest::newRow("as long as it may be") << longest << "";        // 79 without the spaces
+        QTest::newRow("too long") << longest + '0' << longest.simplified().remove(' ') + '0';
+        QTest::newRow("a long comment") << "G0 X20 (" + QString("a b").repeated(40) + ")" << "";
+    }
+
+    void refusedLines()
+    {
+        QFETCH(QString, line);
+        QFETCH(QString, unclear);
+        GcodeViewParse p;
+        parse(p, "G21 G90 G17\nG0 X10 Y10 Z5\n" + line + "\n");
+        QCOMPARE(p.notes().unclear(), unclear);
+    }
+
+    void linesTheSimulatorRefuses()
+    {
+        // tools/grblmodel.py is the judge: a program with a line it refuses never "Fits"
+        const QStringList words = { "G0", "G1", "G2", "G3", "G4", "G17", "G18", "G19", "G20", "G21", "G28", "G30",
+            "G28.1", "G40", "G49", "G53", "G54", "G55", "G61", "G80", "G90", "G91", "G91.1", "G93", "G94", "M0", "M3",
+            "M4", "M5", "M6", "M7", "M8", "M9", "M30", "X10", "X12", "Y10", "Y15", "Z4", "I5", "J2.5", "J0", "K1",
+            "R20", "F0", "F300", "P1", "S500", "T2", "N10", "L2" };
+        const QStringList good = { "G1 X20 F500", "G0 X12 Y12", "X14", "G2 X20 Y10 I5 J0", "G4 P1", "G91", "G90", "F400",
+            "M3 S1000", "G53 G0 Z-5", "G28 Z4", "G80", "G1", "G0", "M5 M9", "G3 X12 Y12 R30", "G20", "G21", "G18" };
+        QRandomGenerator random(20271230);
+        QList<QStringList> programs;
+        for (int i = 0; i < 20000; i++) {
+            QStringList program = { "G21 G90 G17 G54", "G0 X10 Y10 Z5" };
+            for (int l = 0; l < 3; l++) {
+                QStringList line = QString(good[random.bounded(good.count())]).split(' ');
+                if (random.bounded(3) == 0) line.clear();
+                for (int n = random.bounded(3); n > 0 || line.isEmpty(); n--)
+                    line.insert(random.bounded(line.count() + 1), words[random.bounded(words.count())]);
+                program << line.join(' ');
+            }
+            programs << program;
+        }
+
+        QByteArray input;
+        foreach (const QStringList &program, programs)
+            input += QJsonDocument(QJsonArray::fromStringList(program)).toJson(QJsonDocument::Compact) + '\n';
+        QProcess python;
+        python.start("python3", { REFUSED });
+        if (!python.waitForStarted()) QSKIP("no python3");
+        python.write(input);
+        python.closeWriteChannel();
+        QVERIFY(python.waitForFinished(240000));
+        const QStringList answers = QString(python.readAllStandardOutput()).split('\n', Qt::SkipEmptyParts);
+        QVERIFY2(answers.count() == programs.count(), python.readAllStandardError());
+
+        int refused = 0, judged = 0;
+        for (int i = 0; i < programs.count(); i++) {
+            GcodeViewParse p;
+            parse(p, programs[i].join('\n'));
+            const bool stops = !p.notes().unclear().isEmpty();
+            const int line = answers[i].toInt();
+            refused += line > 0;
+            judged += !stops;
+            QVERIFY2(stops || !line, qPrintable(QString("line %1 of %2").arg(line).arg(programs[i].join(" | "))));
+        }
+        QVERIFY(refused > 5000 && judged > 500);
     }
 
     void whatAProgramTakesForGranted()

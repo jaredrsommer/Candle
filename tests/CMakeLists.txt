@@ -19,6 +19,7 @@ candle_unit_test(tst_machinelimits
     ${CMAKE_SOURCE_DIR}/src/candle/logging/loggingcategories.cpp
     ${PARSER_SOURCES})
 target_link_libraries(tst_machinelimits PRIVATE Qt5::Widgets Qt5::Concurrent)
+target_compile_definitions(tst_machinelimits PRIVATE REFUSED="${CMAKE_CURRENT_SOURCE_DIR}/unit/refused.py")
 
 candle_unit_test(tst_framepacer)
 

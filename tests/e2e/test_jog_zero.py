@@ -188,6 +188,20 @@ class Steps(JogTest):
         candle.wait(lambda: self.jogs(candle), what="the step")
         self.assertEqual(self.jogs(candle), ["$J=G21G91X4F1300"])
 
+    def test_waits_while_the_travel_is_being_changed(self):
+        candle = self.ready(step=10)
+        self.busy(candle)
+        candle.tool("gcode_send", command="$130=155", waitMs=0)
+        candle.wait(lambda: "$130=155" in candle.received(), what="the setting")
+        self.push(candle, x=1)
+        candle.shop("goToXY0")
+        candle.shop("raiseZ")
+        time.sleep(0.5)
+        self.assertEqual(self.jogs(candle), [])
+        candle.sim({"speed": 20})
+        candle.wait(lambda: self.jogs(candle), what="the step")
+        self.assertEqual(self.jogs(candle), ["$J=G21G91X4F1300"])
+
     def test_rapid_clicking_does_not_pile_up(self):
         candle = self.ready(step=10, jog_speed=SLOWLY)      # 6 s for each
         for _ in range(12):

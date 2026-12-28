@@ -86,6 +86,7 @@ private:
     bool m_planeTold = false;
     int m_plane = 170;              // ten times the G code
     int m_motion = -1;
+    bool m_feed = false;            // there was one, and it is not 0
     bool m_ended = false;
 };
 

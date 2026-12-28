@@ -21,10 +21,39 @@ bool isKnown(int code)
     case 280: case 281: case 300: case 301:
     case 400: case 490: case 530: case 610: case 800:
     case 540: case 550: case 560: case 570: case 580: case 590:
-    case 900: case 910: case 911: case 930: case 940:
+    case 900: case 910: case 911: case 940:
         return true;
     default:
         return false;
+    }
+}
+
+// Of two codes of one of Grbl's modal groups in a line it refuses the line. A bit for each
+int groupOf(int code)
+{
+    switch (code) {
+    case 0: case 10: case 20: case 30: case 800: return 1;
+    case 40: case 280: case 281: case 300: case 301: case 530: return 2;
+    case 170: case 180: case 190: return 4;
+    case 200: case 210: return 8;
+    case 900: case 910: return 16;
+    case 911: return 32;
+    case 940: return 64;
+    case 400: return 128;
+    case 490: return 256;
+    case 610: return 512;
+    default: return code >= 540 && code <= 590 ? 1024 : 0;
+    }
+}
+
+int groupOfM(int code)
+{
+    switch (code) {
+    case 0: case 10: case 20: case 300: return 1;
+    case 30: case 40: case 50: return 2;
+    case 60: return 4;
+    case 70: case 80: case 90: return 8;
+    default: return 0;
     }
 }
 
@@ -47,6 +76,12 @@ QChar controlIn(const QString &line)
     }
     return QChar(0);
 }
+
+// Grbl refuses a line with more characters, without spaces and comments
+const int LONGESTLINE = 79;
+
+// No motion mode: after G80. Before the program has said one it is -1
+const int CANCELLED = -2;
 
 // As Grbl reads it, without spaces: a comment ends at the first closing bracket
 QString withoutComments(const QString &line)
@@ -127,6 +162,7 @@ void FitNotes::startLine(const QString &line, const QStringList &words)
         const bool system = QString("$[{#%").contains(rest[0]);
         setUnclear(!system && (line.contains('(') || line.contains(')')) ? "(" : rest);
     } else if (!read.isEmpty()) {
+        if (rest.length() > LONGESTLINE) setUnclear(rest);
         // Nearly always the parser has the same words, as they are
         bool same = read.count() == words.count();
         for (int i = 0; same && i < read.count(); i++) same = read[i] == words[i] && read[i].at(0).isUpper();
@@ -160,7 +196,7 @@ void FitNotes::addLine(const QVector3D &place, int command)
     m_marks = NoMove;
     if (m_refused) return;
 
-    int letters = 0, kinds = 0;
+    int letters = 0, groups = 0, groupsM = 0;
     int given = 0;                          // axes
     double values[3] = { 0, 0, 0 };
     bool moved = false, machine = false, reference = false;
@@ -168,7 +204,10 @@ void FitNotes::addLine(const QVector3D &place, int command)
     double centres[3] = { 0, 0, 0 };
     bool dwell = false;
     int motion = m_motion;
-    QString firstAxis, radius, arcWord, unused, machineWord, toolChange;
+    QString firstAxis, radius, arcWord, timed, machineWord, toolChange;
+    // Grbl's axis commands, of which a line may have one, and what a tool change must not lose
+    QString motionWord, offsetWord;
+    bool modal = false;
 
     foreach (const QString &word, m_words) {
         const char letter = word.at(0).toLatin1();
@@ -195,9 +234,15 @@ void FitNotes::addLine(const QVector3D &place, int command)
         }
         if (letter == 'R') radius = word;
         if (strchr("IJKR", letter)) arcWord = word;
-        if (letter == 'P' || letter == 'L') unused = word;
+        if (letter == 'L') setUnclear(word);
+        if (letter == 'P') timed = word;
+        if (letter == 'F') m_feed = value > 0;
+        if (letter == 'F' || letter == 'G') modal = true;
 
         if (letter == 'M') {
+            const int group = groupOfM(qRound(value * 10));
+            if (groupsM & group) setUnclear(word);
+            groupsM |= group;
             switch (qRound(value * 10)) {
             case 0: case 10: case 30: case 40: case 50: case 70: case 80: case 90:
                 break;
@@ -216,19 +261,18 @@ void FitNotes::addLine(const QVector3D &place, int command)
 
         const int code = qRound(value * 10);
         if (!isKnown(code)) setUnclear(word);
-        // Two of a kind
-        const int kind = code >= 170 && code <= 190 ? 1 : code == 200 || code == 210 ? 2
-            : code == 900 || code == 910 ? 4 : code >= 540 && code <= 590 ? 8 : 0;
-        if (kinds & kind) setUnclear(word);
-        kinds |= kind;
+        const int group = groupOf(code);
+        if (groups & group) setUnclear(word);
+        groups |= group;
         // The parser goes by the order of the words, the controller does not
         const bool mode = (code >= 170 && code <= 210) || code == 900 || code == 910;
         if (moved && mode) setUnclear(word);
 
         switch (code) {
         case 0: case 10: case 20: case 30:
-            if (moved) setUnclear(word);
+            if (reference || !offsetWord.isEmpty()) setUnclear(word);
             moved = true;
+            motionWord = word;
             motion = code;
             break;
         case 40:
@@ -245,7 +289,7 @@ void FitNotes::addLine(const QVector3D &place, int command)
             m_unitsTold = true;
             break;
         case 280: case 300: case 530:
-            if (machine) setUnclear(word);
+            if (code != 530 && (moved || !offsetWord.isEmpty())) setUnclear(word);
             machine = true;
             reference = code != 530;
             machineWord = word;
@@ -254,6 +298,8 @@ void FitNotes::addLine(const QVector3D &place, int command)
             if (given) setUnclear(word);
             break;
         case 490:
+            if (moved || reference) setUnclear(word);
+            offsetWord = word;
             if (!m_toolOffsetLine) m_toolOffsetLine = m_line;
             break;
         case 540: case 550: case 560: case 570: case 580: case 590: {
@@ -262,7 +308,7 @@ void FitNotes::addLine(const QVector3D &place, int command)
             break;
         }
         case 800:
-            motion = -1;
+            motion = CANCELLED;
             break;
         case 900: case 910:
             m_absolute = code == 900;
@@ -272,10 +318,18 @@ void FitNotes::addLine(const QVector3D &place, int command)
     }
     m_motion = motion;
 
+    // A place without a mode goes on in the last one. That needs a feed, and so does the mode alone
+    if (motion >= 10 && (moved || (given && !reference)) && !m_feed) setUnclear(moved ? motionWord : firstAxis);
+    if (dwell && timed.isEmpty()) setUnclear("G4");
+    if (moved && motion >= 20 && !given) setUnclear(motionWord);
+    if (!offsetWord.isEmpty() && given) setUnclear(firstAxis);
+    // Without a tool change the controller may refuse all of the line
+    if (!toolChange.isEmpty() && modal) setUnclear(toolChange);
+
     const bool arc = !machine && motion >= 20 && (given || centre || !radius.isEmpty());
     // Words that nothing in the line is for
     if (!arc && !arcWord.isEmpty()) setUnclear(arcWord);
-    if (!unused.isEmpty() && (!dwell || unused[0] != 'P')) setUnclear(unused);
+    if (!timed.isEmpty() && !dwell) setUnclear(timed);
 
     if (given || arc) {
         if (dwell) setUnclear(firstAxis.isEmpty() ? "G4" : firstAxis);
@@ -284,7 +338,8 @@ void FitNotes::addLine(const QVector3D &place, int command)
     }
 
     if (machine) {
-        if (given && !reference && motion >= 20) setUnclear(machineWord);
+        if (!reference && (motion >= 20 || motion == CANCELLED)) setUnclear(machineWord);
+        if (given && motion == CANCELLED) setUnclear(firstAxis);
         for (int axis = 0; axis < 3; axis++) {
             if (!(given & 1 << axis)) continue;
             double value = values[axis];
@@ -315,9 +370,8 @@ void FitNotes::addLine(const QVector3D &place, int command)
             if (m_unknown & plane) setUnclear(word);
 
             // Where the controller refuses an arc, the next lines start from another place.
-            // A full circle that names no axis of the plane it refuses, too: that matters
-            // only if the next lines are relative
-            if (!m_absolute && given && !(given & plane)) setUnclear(word);
+            // It does if no axis of the plane is named, also for a full circle
+            if (!(given & plane)) setUnclear(word);
             const double unit = m_metric ? 1 : 25.4;
             double way[3] = { 0, 0, 0 };
             for (int axis = 0; axis < 3; axis++)
