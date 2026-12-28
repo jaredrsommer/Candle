@@ -93,6 +93,7 @@ def xyz(values):
 
 class GrblModel:
     def __init__(self, settings, home_sign=(-1, -1, -1), accept_m6=False):
+        self.wco_every = 1          # reports; 10 to 30 in Grbl
         self.settings = {int(k): str(v) for k, v in settings.items()}
         self.home_sign = tuple(home_sign)
         self.accept_m6 = accept_m6
@@ -230,6 +231,7 @@ class GrblModel:
         self._spindle_mode, self._coolant = 5, set()
         self._feed, self._speed, self._tool = 0.0, 0.0, 0
         self._g92, self._tlo = [0.0, 0.0, 0.0], 0.0
+        self._wco_wait, self._wco_reported = 0, None
         self._prb, self._probed = [0.0, 0.0, 0.0], 0
         self._ov = {"f": 100, "r": 100, "s": 100}
         if self._partial:
@@ -331,12 +333,17 @@ class GrblModel:
 
     def _report(self):
         self.reported = self.state
+        # Like Grbl: when it changed, and otherwise in every so many reports
+        self._wco_wait -= 1
+        wco = ""
+        if self._wco_wait <= 0 or self.wco() != self._wco_reported:
+            wco, self._wco_wait, self._wco_reported = f"|WCO:{xyz(self.wco())}", self.wco_every, self.wco()
         accessories = ("S" if self._spindle_mode == 3 else "C") if self.spindle else ""
         accessories += ("F" if 8 in self._coolant else "") + ("M" if 7 in self._coolant else "")
         self._out.append(
             f"<{self.state}|MPos:{xyz(self.mpos)}"
             f"|Bf:{PLANNER_SIZE - len(self._planner)},{RX_BUFFER_SIZE - self._rx_used()}"
-            f"|FS:{self._v * 60:.0f},{self.spindle:.0f}|WCO:{xyz(self.wco())}"
+            f"|FS:{self._v * 60:.0f},{self.spindle:.0f}{wco}"
             f"|Ov:{self._ov['f']},{self._ov['r']},{self._ov['s']}"
             + (f"|A:{accessories}" if accessories else "") + ">")
 

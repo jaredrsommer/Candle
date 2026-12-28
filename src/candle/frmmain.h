@@ -615,6 +615,8 @@ private:
     QString getLineInitCommands(int row);
     void processSettingsResponse(QString response);
     void updateMachineBounds();
+    QVector3D m_boundsOffset = Util::nVector();     // work offset in mm, once one was reported
+    void placeMachineBounds();
 
     static bool actionLessThan(const QAction *a1, const QAction *a2);
     static bool actionTextLessThan(const QAction *a1, const QAction *a2);

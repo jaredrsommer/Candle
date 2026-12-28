@@ -92,6 +92,18 @@ class ClassicLimits(ShopTest):
                 candle.sim({"alarm": 9})        # and once homed is lost
                 self.assertOutline(candle, (*x, 0, 200, z))
 
+    def test_at_once_when_homing_tells_the_directions(self):
+        # Grbl does not repeat the offset in every report
+        for shop in False, True:
+            with self.subTest(shop=shop):
+                candle = self.candle(prepare=False, active=shop, home_sign=(-1, -1, -1),
+                                     settings={**HOLD, "referenceZPlus": False})
+                self.assertOutline(candle, (0, 300, 0, 200, 0))
+                candle.sim({"wco_every": 100000})
+                time.sleep(0.3)
+                candle.home()
+                self.assertOutline(candle, (-300, 0, -200, 0, -80))
+
     def test_hidden_in_the_shop_view_until_homed(self):
         candle = self.candle(prepare=False)
         self.assertFalse(candle.state()["outline"]["visible"])

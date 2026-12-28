@@ -28,7 +28,9 @@ behaviour with motion over time, hold, jog, homing, offsets and alarms.
                   number of its positions is),
                   {"restart":true} (as after a power cut),
                   {"disconnect":true}, {"speed":10}, {"lag":0.3} (answers
-                  take that many seconds to arrive), {"get":"state"} (also
+                  take that many seconds to arrive), {"wco_every":30} (the
+                  offset is in every 30th report, and in the next one when it
+                  changed; default 1), {"get":"state"} (also
                   mpos, received, spindle, wco, overflows, discarded (text a
                   reset threw away), ov (override percentages),
                   realtime (real-time bytes received, without "?"),
@@ -175,6 +177,8 @@ class Machine:
                 self.damaged = request["damage"]
             elif "lag" in request:
                 self.lag = float(request["lag"])
+            elif "wco_every" in request:
+                self.model.wco_every = int(request["wco_every"])
             elif "speed" in request:
                 self.speed = float(request["speed"])
             elif "restart" in request:

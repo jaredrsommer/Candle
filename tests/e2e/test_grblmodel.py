@@ -437,6 +437,15 @@ class Offsets(Base):
         self.assertPos(m.wco(), [5, 0, 0])
         self.assertIn("|WCO:5.000,0.000,0.000|", status(m))
 
+    def test_the_offset_is_not_in_every_report(self):
+        m = free()
+        m.wco_every = 3
+        self.assertEqual(["WCO" in status(m) for _ in range(7)],
+                         [True, False, False, True, False, False, True])
+        send(m, "G92 X1")
+        self.assertIn("WCO:-1.000", status(m))
+        self.assertNotIn("WCO", status(m))
+
     def test_g55_g92_and_tlo_show_in_wco(self):
         m = free()
         send(m, "G10 L2 P2 X10 Y20", "G55")

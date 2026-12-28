@@ -2078,14 +2078,8 @@ void frmMain::onConnectionDataReceived(QString data)
             workOffset = QVector4D(wpx.cap(1).toDouble(), wpx.cap(2).toDouble(), wpx.cap(3).toDouble(),
                                     wpx.cap(4).toDouble());
 
-            m_machineBoundsDrawer->setTranslation(
-                -QVector3D(
-                    toMetric(workOffset.x()),
-                    toMetric(workOffset.y()),
-                    (m_shop->limits().ready() ? m_settings->machineBounds().z() < 0 : m_settings->referenceZPlus())
-                        ? toMetric(workOffset.z()) - m_settings->machineBounds().z()
-                        : toMetric(workOffset.z())
-                ));
+            m_boundsOffset = QVector3D(toMetric(workOffset.x()), toMetric(workOffset.y()), toMetric(workOffset.z()));
+            placeMachineBounds();
         }
 
         // Update work coordinates
@@ -6656,7 +6650,16 @@ void frmMain::updateMachineBounds()
 
         m_settings->setMachineBounds(bounds);
         m_machineBoundsDrawer->setBorderRect(QRectF(0, 0, bounds.x(), bounds.y()));
+        // Not only with the next offset: Grbl repeats that in every 10th to 30th report
+        if (!Util::nIsNaN(m_boundsOffset)) placeMachineBounds();
     }
+}
+
+void frmMain::placeMachineBounds()
+{
+    const double z = m_settings->machineBounds().z();
+    const bool below = m_shop->limits().ready() ? z < 0 : m_settings->referenceZPlus();
+    m_machineBoundsDrawer->setTranslation(-m_boundsOffset + QVector3D(0, 0, below ? z : 0));
 }
 
 bool frmMain::actionLessThan(const QAction *a1, const QAction *a2)
