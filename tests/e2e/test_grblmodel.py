@@ -730,6 +730,26 @@ class Server(unittest.TestCase):
         control({"disconnect": True})
         self.assertEqual(line(), "")
 
+    def test_a_damaged_position(self):
+        write, line, control = self.start()
+        write(b"?")
+        self.assertIn("|MPos:0.000,0.000,0.000|", line())
+        control({"damage": "position"})
+        write(b"?")
+        self.assertRegex(line(), r"^<Alarm\|MPos:0#0\.000,0\.000,0\.000\|")
+        control({"damage": False})
+        write(b"?")
+        self.assertIn("|MPos:0.000,0.000,0.000|", line())
+
+    def test_when_real_time_bytes_came(self):
+        write, line, control = self.start()
+        before = time.monotonic()
+        write(b"!\x85?")
+        line()
+        times = control({"get": "times"})["times"]
+        self.assertEqual([b for b, _ in times], [0x21, 0x85])
+        self.assertTrue(before <= times[0][1] <= times[1][1] <= time.monotonic())
+
     def test_setting_and_m6_options(self):
         write, line, _ = self.start("--set", "32=1", "--set", "130=250", "--accept-m6")
         write(b"$$\n")

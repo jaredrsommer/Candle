@@ -171,6 +171,15 @@ class Steps(JogTest):
         self.push(candle, x=-1)
         candle.wait(lambda: abs(self.at(candle, "X") + 299) < 1e-6, what="1 mm before the end")
 
+    def test_a_damaged_position_is_not_counted_from(self):
+        # as 0 that would leave room for all of the 10 mm
+        candle = self.ready(step=10, at="X295 Y100 Z-40")
+        candle.sim({"damage": "position"})
+        time.sleep(0.3)
+        self.push(candle, x=1)
+        candle.wait(lambda: self.jogs(candle), what="the step")
+        self.assertEqual(self.jogs(candle), ["$J=G21G91X4F1300"])
+
     def test_rapid_clicking_does_not_pile_up(self):
         candle = self.ready(step=10, jog_speed=SLOWLY)      # 6 s for each
         for _ in range(12):
@@ -350,6 +359,19 @@ class Hold(JogTest):
         time.sleep(1.2)
         self.assertAtRest(candle, 1)
         self.assertEqual(candle.program_lines(also=(re.compile(r"\$J.*|G4.*|G53.*"),)), [])
+
+    def test_no_job_starts_while_a_button_is_held(self):
+        # at the end of travel, where nothing moves any more
+        candle = self.ready(speed=20, at="X290 Y100 Z-40")
+        self.push(candle, x=1)
+        candle.wait(lambda: abs(self.at(candle, "X") - 299) < 1e-6, what="the end of travel")
+        self.free(candle)
+        candle.shop("start")
+        self.assertEqual(candle.state()["sender"], "Stopped")
+        self.let_go(candle)
+        self.free(candle)
+        candle.shop("start")
+        self.assertNotEqual(candle.state()["sender"], "Stopped")
 
     def test_not_before_homing(self):
         # as far as in the classic view: the longest axis of the direction
@@ -768,6 +790,19 @@ class GoTo(JogTest):
                     self.assertFalse(self.at_zero(self.mpos(candle)))
                     if z:
                         self.assertLess(self.at(candle, "Z"), -16)
+
+    def test_a_damaged_report_does_not_hide_it_from_a_press(self):
+        candle = self.ready(at="X150 Y100 Z-5")
+        candle.shop("goToXY0")
+        candle.wait(lambda: self.at(candle, "X") < 149, what="X on its way")
+        candle.sim({"damage": True})
+        candle.wait(lambda: candle.state()["device"] == "Unknown", what="such a report")
+        candle.sim({"damage": False})
+        candle.wait(lambda: candle.state()["device"] == "Jog", what="a good one")
+        self.push(candle, y=1)
+        self.let_go(candle)
+        self.assertAtRest(candle, 1, timeout=3)
+        self.assertGreater(self.at(candle, "X"), 100)
 
     def test_not_right_after_a_zero(self):
         # how high is safe is known with the next report

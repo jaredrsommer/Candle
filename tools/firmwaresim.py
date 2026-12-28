@@ -24,7 +24,8 @@ behaviour with motion over time, hold, jog, homing, offsets and alarms.
   --control PORT  JSON lines, one request per line: {"alarm":1},
                   {"error_on":"X5"}, {"mute":true} (obey but answer nothing,
                   until false), {"damage":true} (the state in every status
-                  report is unreadable, until false),
+                  report is unreadable, until false; "position": the first
+                  number of its positions is),
                   {"restart":true} (as after a power cut),
                   {"disconnect":true}, {"speed":10}, {"lag":0.3} (answers
                   take that many seconds to arrive), {"get":"state"} (also
@@ -32,6 +33,7 @@ behaviour with motion over time, hold, jog, homing, offsets and alarms.
                   reset threw away), ov (override percentages),
                   realtime (real-time bytes received, without "?"),
                   marks (the same with the number of lines received before),
+                  times (the same with the time.monotonic() it arrived),
                   reported (the state in the last status report)
   --home-sign X,Y,Z  direction of the homing switch per axis, 1 or -1
                   (default -1,-1,-1); travel runs from 0 towards it
@@ -40,6 +42,7 @@ behaviour with motion over time, hold, jog, homing, offsets and alarms.
 
 import argparse
 import json
+import re
 import socket
 import socketserver
 import sys
@@ -90,6 +93,7 @@ class Machine:
         self.model = grblmodel.GrblModel({**MODEL_SETTINGS, **(overrides or {})},
                                          home_sign=home_sign, accept_m6=accept_m6)
         self.realtime = []  # real-time bytes seen, except the frequent "?"
+        self.times = []  # and when
         self.speed = speed
         self.lock = threading.Lock()
         self.client = None  # wfile of the connected sender
@@ -105,7 +109,10 @@ class Machine:
         for line in lines:
             if not line.startswith("<"):  # status reports would flood the log
                 print(f"[sim] >> {line}", flush=True)
-        if self.damaged:
+        if self.damaged == "position":
+            lines = [re.sub(r"(MPos|WCO):[^,.]*", r"\1:0#0", line) if line.startswith("<") else line
+                     for line in lines]
+        elif self.damaged:
             lines = ["<#?" + line[3:] if line.startswith("<") else line for line in lines]
         if lines and self.client and not self.muted:
             self.late.append((time.monotonic() + self.lag,
@@ -138,7 +145,9 @@ class Machine:
     def receive(self, data):
         with self.lock:
             self.advance()
-            self.realtime += [b for b in data if b >= 0x80 or b in b"!~\x18"]
+            arrived = [b for b in data if b >= 0x80 or b in b"!~\x18"]
+            self.realtime += arrived
+            self.times += [(b, time.monotonic()) for b in arrived]
             while data:
                 seen = len(self.model.received)
                 try:
@@ -163,7 +172,7 @@ class Machine:
             elif "mute" in request:
                 self.muted = bool(request["mute"])
             elif "damage" in request:
-                self.damaged = bool(request["damage"])
+                self.damaged = request["damage"]
             elif "lag" in request:
                 self.lag = float(request["lag"])
             elif "speed" in request:
@@ -181,6 +190,8 @@ class Machine:
                     return {name: dict(self.model._ov)}
                 if name == "realtime":
                     return {name: list(self.realtime)}
+                if name == "times":
+                    return {name: list(self.times)}
                 if name == "wco":
                     return {name: self.model.wco()}
                 if name in ("state", "mpos", "received", "discarded", "spindle", "marks",

@@ -87,14 +87,25 @@ bool startsSpindle(const QString &words)
 
 }
 
+// The last good one stays if a number cannot be read: as 0 it would be another place
 void ShopController::readVector(const QString &line, const QString &name, QVector3D &value) const
 {
     const int start = line.indexOf(name);
     if (start < 0) return;
 
+    // With an end after the third number: a line that was cut off may end in the middle of it
     static const QRegularExpression separator("[,|>]");
     const QStringList parts = line.mid(start + name.length(), 60).split(separator);
-    for (int i = 0; i < 3 && i < parts.count(); i++) value[i] = m_main->toMetric(parts.at(i).toDouble());
+    if (parts.count() < 4) return;
+
+    QVector3D read;
+    for (int i = 0; i < 3; i++) {
+        bool ok;
+        const double number = parts.at(i).toDouble(&ok);
+        if (!ok || !qIsFinite(number)) return;
+        read[i] = m_main->toMetric(number);
+    }
+    value = read;
 }
 
 ShopController::ShopController(frmMain *mainWindow) :
@@ -174,7 +185,8 @@ void ShopController::start()
 {
     if (!m_active || !state().hasProgram || !isSettled()) return;
     if (screen() != ShopState::Ready && screen() != ShopState::Stopped) return;
-    if (m_deviceState != frmMain::DeviceIdle || !m_restoreSystem.isEmpty() || !isJogOver()) return;
+    if (m_deviceState != frmMain::DeviceIdle || !m_restoreSystem.isEmpty()
+            || m_holding || !isJogOver()) return;
 
     m_main->on_cmdFileSend_clicked();
     notify();
@@ -961,7 +973,9 @@ void ShopController::startJog()
 // have been stopped or refused
 void ShopController::continueToZero()
 {
-    if (m_goTo == NotGoing || (isReadyToMove() && !isJogOver())) return;
+    // A report that cannot be read does not say that it is over
+    if (m_goTo == NotGoing || m_deviceState == frmMain::DeviceUnknown
+            || (isReadyToMove() && !isJogOver())) return;
 
     const bool raised = m_goTo == Raising;
     m_goTo = NotGoing;
