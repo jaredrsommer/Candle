@@ -932,7 +932,9 @@ class BigFile(ViewTest):
             for i in range(lines):
                 row, column = divmod(i, 250)
                 x, way = (column + 1, 0.5) if row % 2 == 0 else (249 - column, -0.5)
-                f.write(f"G2 X{x} Y{row * 150 / lines * 250:.3f} I{way} J0 F1000\n")
+                y = f"{row * 150 / lines * 250:.3f}"
+                # straight to the next row: Grbl refuses an arc with two different radii
+                f.write(f"G1 X{x} Y{y} F1000\n" if column == 0 else f"G2 X{x} Y{y} I{way} J0 F1000\n")
         self.addCleanup(os.remove, f.name)
         return f.name
 
