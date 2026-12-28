@@ -123,28 +123,32 @@ void FitNotes::startLine(const QString &line, const QStringList &words)
     QVector<QStringRef> read;
     const bool isRead = readWords(rest, &read);
 
-    // Nearly always the parser has the same words
-    bool same = isRead && !read.isEmpty() && read.count() == words.count();
-    for (int i = 0; same && i < read.count(); i++) same = read[i] == words[i] && read[i].at(0).isUpper();
-    if (same) {
-        m_words = words;
-        return;
-    }
-
-    if (isRead) foreach (const QStringRef &word, read) m_words << word.toString().toUpper();
-    const QStringList seen = placing(words);
     if (!isRead) {
         const bool system = QString("$[{#%").contains(rest[0]);
         setUnclear(!system && (line.contains('(') || line.contains(')')) ? "(" : rest);
-    } else if (!m_words.isEmpty()) {
-        // The parser takes some comments for words
-        if (placing(m_words) != seen) setUnclear(line.contains('(') ? "(" : rest);
+    } else if (!read.isEmpty()) {
+        // Nearly always the parser has the same words, as they are
+        bool same = read.count() == words.count();
+        for (int i = 0; same && i < read.count(); i++) same = read[i] == words[i] && read[i].at(0).isUpper();
+        if (same) {
+            m_words = words;
+            return;
+        }
+
+        // What the controller reads decides. The parser takes some comments for words, and
+        // some words for comments: if it has any others, nothing it does with them is trusted
+        same = read.count() == words.count();
+        for (int i = 0; i < read.count(); i++) {
+            m_words << read[i].toString().toUpper();
+            same = same && QString(m_words[i]).remove('+') == words[i].toUpper();
+        }
+        if (!same) setUnclear(line.contains('(') ? "(" : rest);
         return;
     }
 
     // Nothing moves, but the parser may
     m_refused = true;
-    foreach (const QString &word, seen) {
+    foreach (const QString &word, placing(words)) {
         if (axisOf(word.at(0).toLatin1())) m_unknown |= axisOf(word.at(0).toLatin1());
         // The parser would go on with that. Which straight line it is does not matter
         else if (word.startsWith('G') && ((word != "G0" && word != "G1") || m_motion >= 20)) setUnclear("(");

@@ -2,6 +2,7 @@
 
 #include <QtTest>
 #include <QRandomGenerator>
+#include "parser/gcodepreprocessorutils.h"
 
 #include "parser/gcodeviewparse.h"
 #include "shopview/machinelimits.h"
@@ -513,13 +514,19 @@ private slots:
         QTest::newRow("with a mode") << "(rel (G91))" << "";
         QTest::newRow("after a word") << "G0 X30 (to the side)" << "";
         QTest::newRow("to the end of the line") << "G0 X30 ; (G91 (G20" << "";
-        QTest::newRow("never closed") << "G0 X30 (no" << "";
+        QTest::newRow("never closed") << "G0 X30 (on 5" << "(";
         // More than the parser sees, or something else
         QTest::newRow("a word that only the controller sees") << "(a (b) G0 X900" << "(";
         QTest::newRow("text") << "(a (b) and c)" << "(";
         QTest::newRow("text after a comma") << "( zero: X0 Y0 = centre (between), Z0 = top (never cut) )" << "(";
         QTest::newRow("on for the controller only") << "(a (b) M8)" << "(";
         QTest::newRow("only text") << "to the side" << "totheside";
+        // Words that only the controller sees, and the parser sees none at all or others
+        QTest::newRow("a macro behind a comment") << "(a) M98 P100 ; )" << "(";
+        QTest::newRow("a tool change behind a comment") << "(a) M6 ; )" << "(";
+        QTest::newRow("a system behind a comment") << "(a) G55 ; )" << "(";
+        QTest::newRow("the end behind a comment") << "(a) M30 ; b)" << "(";
+        QTest::newRow("a plus sign") << "X+30 (a)" << "";
         // Grbl refuses these, and FluidNC drops the bracket and moves
         QTest::newRow("a word that is taken for a comment") << "(a) X900 )" << "(";
         QTest::newRow("a place and a bracket") << "X900 )" << "(";
@@ -564,7 +571,7 @@ private slots:
     }
 
     // Reads a line strictly, and follows it from place if this test knows all of its words
-    static Reader follow(const QString &line, double place[3], double low[3], double high[3], bool &absolute, double &unit)
+    static Reader follow(const QString &line, QStringList &read, double place[3], double low[3], double high[3], bool &absolute, double &unit)
     {
         static const QRegularExpression bad("[^\\t -~]|[?!~]");
         static const QRegularExpression comment("\\([^)]*(\\)|$)");
@@ -585,11 +592,13 @@ private slots:
         if (QString(rest).remove(')').isEmpty()) return Followed;
         if (!rest.contains(strict)) return NotRead;
 
+        Reader reader = Followed;
         double to[3];
         bool given[3] = { false, false, false }, machine = false;
         QRegularExpressionMatchIterator words = word.globalMatch(rest);
         while (words.hasNext()) {
             const QRegularExpressionMatch m = words.next();
+            read << m.captured();
             const char letter = m.captured(1).at(0).toLatin1();
             const double value = m.captured(2).toDouble();
             if (letter >= 'X') {
@@ -600,11 +609,12 @@ private slots:
                 else if (value == 20 || value == 21) unit = value == 20 ? 25.4 : 1;
                 else if (value == 53) machine = true;
                 else if (value != 0 && value != 1 && value != 17 && value != 54 && value != 94 && value != 40
-                    && value != 49 && value != 80 && value != 4 && value != 18 && value != 19 && value != 61) return NotFollowed;
-            } else if (!strchr("FNST", letter) && !(letter == 'M' && value < 10) && letter != 'P') {
-                return NotFollowed;
+                    && value != 49 && value != 80 && value != 4 && value != 18 && value != 19 && value != 61) reader = NotFollowed;
+            } else if (!strchr("FNST", letter) && !(letter == 'M' && value < 10 && value != 6) && letter != 'P') {
+                reader = NotFollowed;
             }
         }
+        if (reader == NotFollowed) return reader;
         for (int i = 0; i < 3; i++) {
             if (!given[i]) continue;
             place[i] = (absolute || machine ? 0 : place[i]) + to[i] * unit - (machine ? OFFSET[i] : 0);
@@ -619,7 +629,9 @@ private slots:
         // Either a line is read as another, strict reader does it, or it stops the check
         const QStringList good = { "G0 X40 Y60", "G1 X12.5 Y80 F500", "X100 Y-5.25", "G91", "G90", "Z-3", "G0 Z5",
             "N10 G1 X20 (to the side)", "M3 S1000", "G21", "G1 X60 ; X900", "(cavity (with bosses))", "G53 G0 Z0",
-            "G90 G1 X-3 Y+4 Z.5", "T1", "G4 P1", "(a) Y30 (b)" };
+            "G90 G1 X-3 Y+4 Z.5", "T1", "G4 P1", "(a) Y30 (b)",
+            "(a) M98 P100 ; )", "(a) M6 ; )", "(a ; b) X35", "X35 ; (a) )", "; (a) X35", "(a (b) ; c) X35", "(a ; (b) X35",
+            "(a) M5 (b) ; (c) M3", ") (a) ; X35", "(a) ; (b) X35 )", "(a) X35 (b", "((a)) X35 ((b)" };
         const QString characters = "XYZGMFSNRIJKPABE0123456789012345.-+ ()();/[]#<>=,:*%$?!~\t\r\x18\x7f" + QString("\u00e9\u20ac\u0085");
         QRandomGenerator random(20271229);
         int followed = 0, stopped = 0, moved = 0;
@@ -627,6 +639,7 @@ private slots:
             double place[3] = { 30, 80, 5 }, low[3] = { 30, 80, 5 }, high[3] = { 30, 80, 5 }, unit = 1;
             bool absolute = true;
             Reader reader = Followed;
+            bool same = true;
             QString program = "G21 G90 G54\nG0 X30 Y80 Z5\n";
             QStringList changed;
             for (int l = 0; l < 3; l++) {
@@ -640,7 +653,13 @@ private slots:
                     else line.replace(at, 1, c);
                 }
                 changed << line;
-                reader = qMin(reader, follow(line.trimmed(), place, low, high, absolute, unit));
+                line = line.trimmed();
+                QStringList read, parsed;
+                reader = qMin(reader, follow(line, read, place, low, high, absolute, unit));
+                // The parser must have the same words, all of them, if there are any
+                foreach (const QByteArray &word, GcodePreprocessorUtils::splitCommand(GcodePreprocessorUtils::removeComment(line)))
+                    parsed << QString(word).toUpper();
+                same = same && (read.isEmpty() || read.replaceInStrings("+", "") == parsed);
             }
             GcodeParser gp;
             foreach (const QString &line, program.split('\n') + changed) gp.addCommand(line.trimmed());
@@ -654,6 +673,7 @@ private slots:
                 continue;
             }
             QVERIFY2(reader != NotRead, qPrintable(shown));
+            QVERIFY2(same, qPrintable("read in another way: " + shown));
             if (reader == NotFollowed) continue;
             followed++;
             moved += low[0] != high[0];
