@@ -64,7 +64,8 @@ public:
     // In place of message boxes, while the shop view is open. The first two wait for the
     // answer in an event loop, which a stop, an alarm, a reset and a lost connection end,
     // too. Closing the view ends it as well: ask again in the other one
-    enum ErrorChoice { SkipAndResume = 1, StopJob, ViewSwitched };
+    // The last one: go on without the line, but there is nothing to release
+    enum ErrorChoice { SkipAndResume = 1, StopJob, ViewSwitched, SkipOnly };
     ErrorChoice askError(const QString &text);
     bool askToolCommands();
     void setErrors(const QString &text);        // more of them, while askError() waits
@@ -233,7 +234,11 @@ private:
     bool mayOverride() const { return m_active && isConnected() && !isStale(); }
     bool mayOpen() const;
     bool maySkip() const;
+    void released();
+    bool isJustReleased() const;
     int waitingLine() const;
+    QString waitingComment(int line) const;
+    bool isChangingTool() const;
     ShopState::Panel panel() const;
     bool isZeroInReach() const;
     bool isSpindleOff() const;
@@ -271,7 +276,9 @@ private:
     // Messages and questions
     ShopQuestions m_questions;
     QString m_errors;
-    int m_errorReports = 0;                     // since the hold for them was sent
+    qint64 m_errorTime = 0;                     // when the hold for them was sent
+    qint64 m_releaseTime = -1;                  // when "~" was sent last
+    bool m_mayHoldAgain = false;                // a hold was sent since then, maybe before an M0
     bool m_lineRefused = false;                 // in this job: it goes on without that line
     QString m_messageTitle, m_messageText;
 

@@ -230,6 +230,7 @@ void ShopController::pause()
     if (!mayPause()) return;
 
     m_held = true;
+    m_mayHoldAgain = true;
     apply(m_hold.pause(m_holdTime));
     notify();
 }
@@ -240,8 +241,7 @@ void ShopController::resume()
 
     if (m_hold.phase() == HoldSequence::Paused) {
         apply(m_hold.resume());
-        // The last report said "Hold", which is over now
-        m_deviceState = frmMain::DeviceRun;
+        released();
         continueSending();
     } else if (m_main->m_senderState == frmMain::SenderPaused
             || m_main->m_senderState == frmMain::SenderChangingTool) {
@@ -250,6 +250,7 @@ void ShopController::resume()
     } else {
         // Held by something else
         apply(HoldSequence::SendResume);
+        released();
     }
     notify();
 }
@@ -660,7 +661,6 @@ void ShopController::statusLine(const QString &line)
     m_statusTime = m_clock.elapsed();
     m_silentTicks = 0;
     m_idleReports = m_deviceState == frmMain::DeviceIdle ? m_idleReports + 1 : 0;
-    m_errorReports++;
     m_justReset = false;
     m_moveAnswered = false;
     // A report that cannot be read does not say that a jog is over
@@ -1300,6 +1300,7 @@ void ShopController::onSenderStateChanged(int state)
     } else if (state == frmMain::SenderStopped) {
         m_held = false;
         m_lineRefused = false;
+        m_mayHoldAgain = false;
         closeMessage();
     }
     notify();
@@ -1552,10 +1553,11 @@ bool ShopController::mayResume() const
     if (m_hold.phase() == HoldSequence::Paused) return true;
 
     // A jog during the tool change: Grbl refuses the program's lines until it is over
-    if (current == ShopState::ChangingTool
+    if (m_main->m_senderState == frmMain::SenderChangingTool
             && (isJogUnderWay() || m_jogWaiting || m_goTo != NotGoing)) return false;
-    return (m_main->m_senderState != frmMain::SenderPaused && m_main->m_senderState != frmMain::SenderChangingTool)
-        || m_main->ui->cmdFilePause->isEnabled();
+    if (m_main->m_senderState == frmMain::SenderPaused || m_main->m_senderState == frmMain::SenderChangingTool)
+        return m_main->ui->cmdFilePause->isEnabled();
+    return !isJustReleased() || waitingLine();
 }
 
 bool ShopController::mayZero() const
@@ -1754,6 +1756,9 @@ ShopState ShopController::state() const
     s.panel = panel();
     s.errors = m_errors;
     s.waitingLine = waitingLine();
+    if (s.panel == ShopState::WaitingPanel) s.waitingComment = waitingComment(s.waitingLine);
+    s.mayWaitAgain = m_mayHoldAgain;
+    s.changingTool = isChangingTool();
     s.messageTitle = m_messageTitle;
     s.messageText = m_messageText;
     s.job = m_main->m_senderState != frmMain::SenderStopped;

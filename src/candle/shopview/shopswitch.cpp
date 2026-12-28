@@ -278,11 +278,13 @@ QList<QVector3D> frmMain::shopPicture()
     return corners;
 }
 
-// In the view that is open. If that is closed meanwhile, the other one asks
+// In the view that is open. If that is closed meanwhile, the other one asks.
+// Ignore: send "~". Ok: go on without that. Abort: reset
 int frmMain::askAboutError(const QString &errors)
 {
     while (m_shop->isActive()) {
         const ShopController::ErrorChoice choice = m_shop->askError(errors);
+        if (choice == ShopController::SkipOnly) return QMessageBox::Ok;
         if (choice != ShopController::ViewSwitched)
             return choice == ShopController::SkipAndResume ? QMessageBox::Ignore : QMessageBox::Abort;
     }

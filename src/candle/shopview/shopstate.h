@@ -47,6 +47,9 @@ struct ShopState
     Panel panel = NoPanel;
     QString errors;             // refused lines, as frmMain lists them
     int waitingLine = 0;        // of the M0
+    QString waitingComment;     // what the program says about it
+    bool mayWaitAgain = false;  // something in front of it may be held, too
+    bool changingTool = false;  // after an M6 and until resume, also during a jog
     QString messageTitle, messageText;
     bool job = false;           // a program is being sent, whatever else goes on
     int line = 0, lines = 0;

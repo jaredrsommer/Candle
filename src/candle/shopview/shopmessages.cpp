@@ -5,16 +5,58 @@
 #include <QRegularExpression>
 
 #include "../frmmain.h"
-#include "../parser/gcodepreprocessorutils.h"
 #include "shopcontroller.h"
+
+namespace {
+
+const int NOHOLDTIME = 2000;        // without a report of the hold that was sent: there is none
+const int RELEASETIME = 1000;       // a report of a hold may be older than its release
+const int COMMENTLINES = 3;
+const int LONGESTCOMMENT = 220;
+const int LONGESTPIECE = 30;        // of a word that has to be broken
+
+// What Grbl reads of a line: a comment ends at the first bracket
+QString codeOf(const QString &line)
+{
+    QString code;
+    bool comment = false;
+
+    foreach (const QChar &c, line) {
+        if (comment) comment = c != ')';
+        else if (c == ';') break;
+        else if (c == '(') comment = true;
+        else if (!c.isSpace()) code += c.toUpper();
+    }
+    return code;
+}
+
+// What somebody reads in it: brackets may be nested
+QString commentOf(const QString &line)
+{
+    QString comment;
+    int depth = 0;
+
+    for (int i = 0; i < line.length(); i++) {
+        const QChar c = line[i];
+        if (!depth && c == ';') return (comment + ' ' + line.mid(i + 1)).simplified();
+        if (c == ')' && depth && !--depth) comment += ' ';
+        if (depth) comment += c;
+        if (c == '(') depth++;
+    }
+    return comment.simplified();
+}
+
+}
 
 ShopController::ErrorChoice ShopController::askError(const QString &text)
 {
     m_errors = text;
-    m_errorReports = 0;
+    m_errorTime = m_clock.elapsed();
+    m_mayHoldAgain = true;      // the hold for it may be from before an M0
     const int answer = m_questions.ask(ShopQuestions::Error, [=] { notify(); });
     notify();
-    return answer == SkipAndResume ? SkipAndResume : answer == ShopQuestions::ViewSwitched ? ViewSwitched : StopJob;
+    if (answer == SkipAndResume || answer == SkipOnly) return ErrorChoice(answer);
+    return answer == ShopQuestions::ViewSwitched ? ViewSwitched : StopJob;
 }
 
 bool ShopController::askToolCommands()
@@ -34,10 +76,29 @@ void ShopController::skipError()
 {
     if (!maySkip()) return;
 
-    // The last report said "Hold", which is over now
-    if (m_deviceState == frmMain::DeviceHold0) m_deviceState = frmMain::DeviceRun;
-    m_questions.answer(ShopQuestions::Error, SkipAndResume);
+    // Only a hold needs a release. And the one of an M0 is not for this: the operator was not
+    // told of it yet. If a move is held in front of it, the release after that is for the move
+    const HoldSequence::Motion now = motion();
+    const bool release = (now == HoldSequence::HoldDone || now == HoldSequence::Other) && !waitingLine();
+
+    if (release) released();
+    m_questions.answer(ShopQuestions::Error, release ? SkipAndResume : SkipOnly);
     notify();
+}
+
+// "~" is sent now. The last report said "Hold", which is over then
+void ShopController::released()
+{
+    m_deviceState = frmMain::DeviceRun;
+    m_releaseTime = m_clock.elapsed();
+    m_mayHoldAgain = false;
+}
+
+// Whether the last report may be from before that. Another release could pass an M0 that is
+// reached meanwhile
+bool ShopController::isJustReleased() const
+{
+    return m_releaseTime >= 0 && m_clock.elapsed() - m_releaseTime < RELEASETIME;
 }
 
 void ShopController::answerToolCommands(bool send)
@@ -79,24 +140,54 @@ bool ShopController::maySkip() const
 {
     if (!m_active || isStale() || stopping() || m_questions.current() != ShopQuestions::Error) return false;
 
-    // Grbl takes no "~" while the machine brakes. In check mode it takes no hold. And two
-    // reports without one: it was released by something else
+    // Grbl takes no "~" while the machine brakes. In check mode it takes no hold. And without
+    // one for long, it was released by something else
     return m_deviceState == frmMain::DeviceHold0 || m_deviceState == frmMain::DeviceCheck
-        || (m_errorReports > 1 && m_deviceState != frmMain::DeviceHold1 && m_deviceState != frmMain::DeviceUnknown);
+        || (m_clock.elapsed() - m_errorTime >= NOHOLDTIME
+            && m_deviceState != frmMain::DeviceHold1 && m_deviceState != frmMain::DeviceUnknown);
 }
 
 // The line whose M0 or M1 holds the machine, or 0. Grbl answers such a line only when it is
-// released. Until then it reads no line, so nothing can be jogged or set to zero
+// released. Until then it reads no line, so nothing can be jogged or set to zero.
+// Also when something else holds it in front of that line: the release may pass both
 int ShopController::waitingLine() const
 {
     static const QRegularExpression stop("M0*[01](?!\\d)");
 
-    if (m_deviceState != frmMain::DeviceHold0 || m_hold.phase() != HoldSequence::None
+    if ((m_deviceState != frmMain::DeviceHold0 && m_deviceState != frmMain::DeviceDoor0)
             || m_main->m_senderState == frmMain::SenderStopped || m_main->m_commands.isEmpty()) return 0;
 
     const CommandAttributes &first = m_main->m_commands.first();
-    const QString command = GcodePreprocessorUtils::removeComment(first.command).toUpper().remove(' ');
-    return first.tableIndex > -1 && command.contains(stop) ? first.tableIndex + 1 : 0;
+    return first.tableIndex > -1 && codeOf(first.command).contains(stop) ? first.tableIndex + 1 : 0;
+}
+
+// What the program says about its M0: on that line, or else on those directly before it
+QString ShopController::waitingComment(int line) const
+{
+    const auto text = [=](int row) {
+        return m_main->m_currentModel->data(m_main->m_currentModel->index(row, 1)).toString();
+    };
+
+    QStringList comments(commentOf(text(line - 1)));
+    if (comments.first().isEmpty()) {
+        comments.clear();
+        for (int row = line - 2; row >= 0 && comments.count() <= COMMENTLINES; row--) {
+            // Of a nested one, Grbl still sees the last bracket
+            const QString comment = commentOf(text(row));
+            if (comment.isEmpty() || !codeOf(text(row)).remove(')').isEmpty()) break;
+            comments.prepend(comment);
+        }
+        if (comments.count() > COMMENTLINES) {
+            comments.removeFirst();
+            comments.first().prepend(QString(QChar(0x2026)) + ' ');
+        }
+    }
+
+    QString all = comments.join('\n');
+    if (all.length() > LONGESTCOMMENT) all = all.left(LONGESTCOMMENT).trimmed() + QChar(0x2026);
+    // Labels break lines only between words
+    static const QRegularExpression piece(QString("(\\S{%1})(?=\\S)").arg(LONGESTPIECE));
+    return all.replace(piece, QString("\\1") + QChar(0x200b));
 }
 
 ShopState::Panel ShopController::panel() const
@@ -106,8 +197,24 @@ ShopState::Panel ShopController::panel() const
     if (current == ShopState::Alarm) return ShopState::AlarmPanel;
     if (m_questions.current() == ShopQuestions::Error) return ShopState::ErrorPanel;
     if (m_questions.current() == ShopQuestions::ToolCommands) return ShopState::ToolCommandsPanel;
-    if (!m_messageTitle.isEmpty()) return ShopState::MessagePanel;
     if (current == ShopState::Paused && waitingLine()) return ShopState::WaitingPanel;
-    if (current == ShopState::ChangingTool && m_main->m_settings->toolChangePause()) return ShopState::ToolChangePanel;
-    return ShopState::NoPanel;
+    // Also during a jog
+    if (isChangingTool() && m_main->m_settings->toolChangePause()) return ShopState::ToolChangePanel;
+    return m_messageTitle.isEmpty() ? ShopState::NoPanel : ShopState::MessagePanel;
+}
+
+// After an M6 and until resume, whatever moves meanwhile
+bool ShopController::isChangingTool() const
+{
+    if (m_main->m_senderState != frmMain::SenderChangingTool) return false;
+
+    switch (screen()) {
+    case ShopState::ChangingTool:
+    case ShopState::Jogging:
+    case ShopState::Pausing:
+    case ShopState::Paused:
+        return true;
+    default:
+        return false;
+    }
 }

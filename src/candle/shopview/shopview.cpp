@@ -504,16 +504,16 @@ void ShopView::setState(const ShopState &state)
     setText(m_fit, state.fit);
     mark(m_fit, "fault", state.fitProblem);
 
-    // Positions that are not known to be true any more are dimmed
     // Not while it stops: what is there then stays
     if (state.screen != ShopState::Stopping) {
-        const bool cutting = state.job && (state.screen == ShopState::Cutting
+        const bool cutting = state.job && !state.changingTool && (state.screen == ShopState::Cutting
             || state.screen == ShopState::Pausing || state.screen == ShopState::Paused);
         m_setup->setVisible(!cutting);
         m_cutting->setVisible(cutting);
         for (int i = 0; i < 3; i++) m_zero[i]->setVisible(!cutting);
     }
 
+    // Positions that are not known to be true any more are dimmed
     const bool old = state.stale || state.screen == ShopState::Disconnected;
     for (int i = 0; i < 3; i++) {
         setText(m_work[i], position(state.work[i]));
@@ -584,6 +584,11 @@ void ShopView::showMain(const ShopState &state)
         main = state.fitProblem ? tr("Start anyway") : tr("Start");
         m_action = state.fitProblem ? StartAnywayAction : StartAction;
         enabled = state.mayStart;
+        if (state.changingTool) {
+            main = tr("Resume");
+            m_action = ResumeAction;
+            enabled = state.mayResume;
+        }
         break;
     case ShopState::Cutting:
     case ShopState::RunningFromSd:
@@ -597,10 +602,12 @@ void ShopView::showMain(const ShopState &state)
     case ShopState::ChangingTool:
         text = state.screen == ShopState::Pausing ? tr("Pausing")
             : state.screen == ShopState::Paused ? tr("Paused") : tr("Changing tool");
+        if (state.changingTool) text = tr("Changing tool");
         if (state.panel == ShopState::ErrorPanel) text = tr("Error");
         if (state.waitingLine) text = tr("Waiting");
         main = tr("Resume");
-        m_action = ResumeAction;
+        // A press that began before the M0 was announced does not pass it
+        m_action = state.waitingLine ? GoOnAction : ResumeAction;
         enabled = state.mayResume;
         break;
     }
@@ -656,7 +663,8 @@ void ShopView::onMainClicked()
     case StartAction:
     case StartAnywayAction: m_controller->start(); break;
     case PauseAction: m_controller->pause(); break;
-    case ResumeAction: m_controller->resume(); break;
+    case ResumeAction:
+    case GoOnAction: m_controller->resume(); break;
     case NoAction: break;
     }
 }

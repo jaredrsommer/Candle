@@ -2579,7 +2579,7 @@ void frmMain::onConnectionDataReceived(QString data)
                                 // Stopped meanwhile: neither release nor reset it
                             } else if (result == QMessageBox::Ignore) {
                                 m_currentConnection->send("~");
-                            } else {
+                            } else if (result != QMessageBox::Ok) {
                                 grblReset();
                             }
                         }
@@ -2613,32 +2613,34 @@ void frmMain::onConnectionDataReceived(QString data)
                     response.clear();
 
                     // The shop view says it as long as it takes
-                    if (m_settings->toolChangePause() && !m_shop->isActive()) {
-                        QMessageBox::information(this, qApp->applicationDisplayName(),
-                            tr("Change tool and press 'Pause' button to continue job"));
-                    }
+                    const auto tellPause = [this] {
+                        if (m_settings->toolChangePause() && !m_shop->isActive()) {
+                            QMessageBox::information(this, qApp->applicationDisplayName(),
+                                tr("Change tool and press 'Pause' button to continue job"));
+                        }
+                    };
+                    tellPause();
 
                     if (m_settings->toolChangeUseCommands() && !m_shop->jobEnded(stops)) {
-                        const bool asked = m_settings->toolChangeUseCommandsConfirm() && m_shop->isActive();
-                        if (asked && m_shop->askToolCommands() && !m_shop->jobEnded(stops)) {
-                            sendCommands(m_settings->toolChangeCommands());
-                        } else if (asked && m_shop->isActive()) {
-                            // No, or the job has ended
-                        } else if (m_settings->toolChangeUseCommandsConfirm()) {
+                        bool send = !m_settings->toolChangeUseCommandsConfirm();
+                        bool ask = !send;
+                        if (ask && m_shop->isActive()) {
+                            send = m_shop->askToolCommands();
+                            // Switched to the classic view meanwhile: that says and asks both itself
+                            ask = !send && !m_shop->isActive() && !m_shop->jobEnded(stops);
+                            if (ask) tellPause();
+                        }
+                        if (ask && !m_shop->jobEnded(stops)) {
                             QMessageBox box(this);
                             box.setIcon(QMessageBox::Information);
                             box.setText(tr("M6 command detected. Send tool change commands?\n"));
                             box.setWindowTitle(qApp->applicationDisplayName());
                             box.setStandardButtons(QMessageBox::Yes | QMessageBox::No);
                             box.setCheckBox(new QCheckBox(tr("Don't show again")));
-                            int res = box.exec();
+                            send = box.exec() == QMessageBox::Yes;
                             if (box.checkBox()->isChecked()) m_settings->setToolChangeUseCommandsConfirm(false);
-                            if (res == QMessageBox::Yes && !m_shop->jobEnded(stops)) {
-                                sendCommands(m_settings->toolChangeCommands());
-                            }
-                        } else {
-                            sendCommands(m_settings->toolChangeCommands());
                         }
+                        if (send && !m_shop->jobEnded(stops)) sendCommands(m_settings->toolChangeCommands());
                     }
 
                     if (!m_shop->jobEnded(stops)) setSenderState(SenderChangingTool);
