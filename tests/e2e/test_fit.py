@@ -304,7 +304,7 @@ class NotChecked(FitTest):
 
     def test_words_in_the_file(self):
         candle = self.ready_view()
-        for line in "G92 X0", "G10 L20 P1 X0", "G43.1 Z1", "G38.2 Z-1 F10", "G55":
+        for line in "G92 X0", "G10 L20 P1 X0", "G43.1 Z1", "G38.2 Z-1 F10", "G55", "$H (home)":
             with self.subTest(line):
                 candle.load(self.job(*START, line, "G1 X400 F500", *END))
                 self.assertNotChecked(candle, f"{line.split()[0]} in line {len(START) + 1}")

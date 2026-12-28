@@ -33,7 +33,26 @@ int axisOf(char letter)
     return letter == 'X' ? FitNotes::X : letter == 'Y' ? FitNotes::Y : letter == 'Z' ? FitNotes::Z : 0;
 }
 
-// As Grbl reads it: a comment ends at the first closing bracket
+// Whether a line without comments holds only what words are made of, and begins with one.
+// The parser passes over anything else
+bool isPlain(const QString &line)
+{
+    bool first = true, number = false;
+    for (const QChar c : line) {
+        if (c.isSpace() || c == '/') continue;
+        const char letter = c.toUpper().toLatin1();
+        const bool isLetter = letter >= 'A' && letter <= 'Z', isDigit = letter >= '0' && letter <= '9';
+        if (!isLetter && !isDigit && (letter == 0 || !strchr("+-.", letter))) return false;
+        if (first && !(number && isDigit)) {
+            if (!isLetter) return false;
+            first = letter == 'N' && !number;
+            number = true;
+        }
+    }
+    return true;
+}
+
+// As the controllers read it: a comment ends at the first closing bracket
 QString withoutComments(const QString &line)
 {
     if (!line.contains('(')) return line.section(';', 0, 0);
@@ -49,21 +68,42 @@ QString withoutComments(const QString &line)
     return rest;
 }
 
-// The words that Grbl reads in a line without comments: none if there is anything else in
-// it, as it refuses the whole line then
-QStringList wordsOf(const QString &rest)
+// What a controller makes of a line without its comments
+struct Reading
 {
+    // Nothing: no controller does anything in the line, and none goes on in another way.
+    // Unsure: a system command, or a line that one refuses and another one runs
+    enum Kind { Words, Nothing, Unsure } kind;
+    QStringList words;
+};
+
+// They all read a line from its start, and refuse all of it at the first thing that is no
+// word. But FluidNC drops a bracket that closes nothing, and grblHAL knows expressions. So
+// a line is nothing only if it is no word that it begins with
+Reading readingOf(const QString &rest)
+{
+    static const QRegularExpression ignored("[\\s/)]");
+    static const QRegularExpression system("^(N\\d+)?[$\\[{#%]");
     static const QRegularExpression word("\\G([A-Z][-+]?(?:\\d+\\.?\\d*|\\.\\d+))");
 
+    const QString line = QString(rest).remove(ignored).toUpper();
+    if (line.contains(system)) return { Reading::Unsure, {} };
+
     QStringList words;
-    const QString line = QString(rest).remove(QRegularExpression("[\\s/]")).toUpper();
     int read = 0;
     QRegularExpressionMatchIterator matches = word.globalMatch(line);
     while (matches.hasNext()) {
         words << matches.next().captured(1);
         read += words.last().length();
     }
-    return read == line.length() ? words : QStringList();
+    const bool whole = read == line.length();
+    if (whole && !rest.contains(')')) return { Reading::Words, words };
+
+    // Whether these are run is up to the controller
+    static const QRegularExpression harmless("^([FNST].*|M0*[345789])$");
+    foreach (const QString &w, words) if (!w.contains(harmless)) return { Reading::Unsure, {} };
+    if (!whole && line.mid(read).contains(QRegularExpression("^[A-Z]?[#\\[<]"))) return { Reading::Unsure, {} };
+    return { Reading::Nothing, {} };
 }
 
 // Those by which the parser would move, or go on in another way
@@ -91,14 +131,19 @@ void FitNotes::startLine(const QString &line, const QStringList &words)
     m_line++;
     m_refused = false;
     m_words.clear();
-    if (!line.contains('(') && !line.contains(')')) return;     // then both read the same
+    const QString rest = withoutComments(line);
+    if (!line.contains('(') && isPlain(rest)) return;       // then both read the same
 
-    const QStringList real = wordsOf(withoutComments(line));
+    const Reading reading = readingOf(rest);
     const QStringList seen = placing(words);
-    if (!real.isEmpty()) {
+    if (reading.kind == Reading::Unsure) {
+        const QString text = rest.simplified().remove(' ');
+        const bool system = !text.isEmpty() && QString("$[{#%").contains(text[0]);
+        setUnclear(!system && (line.contains('(') || line.contains(')')) ? "(" : text);
+    } else if (reading.kind == Reading::Words) {
         // If the parser places it the same, the others are only parts of a comment
-        if (placing(real) != seen) setUnclear("(");
-        m_words = real;
+        if (placing(reading.words) != seen) setUnclear("(");
+        m_words = reading.words;
         return;
     }
 
@@ -302,9 +347,9 @@ bool FitNotes::isHarmless(const QString &line, const QString &system)
     // Something for the controller itself, or for a script
     if (line.contains(QRegularExpression("[$\\[{#%]"))) return false;
 
-    // What is left of a comment in brackets is refused as a whole
     const QString rest = withoutComments(line);
-    if (rest.trimmed().startsWith(')')) return true;
+    const Reading reading = readingOf(rest);
+    if (reading.kind != Reading::Words) return reading.kind == Reading::Nothing;
 
     foreach (const QByteArray &arg, GcodePreprocessorUtils::splitCommand(rest)) {
         const QString word = QString(arg).toUpper();

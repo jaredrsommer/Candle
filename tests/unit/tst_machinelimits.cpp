@@ -508,14 +508,22 @@ private slots:
         QTest::newRow("in brackets") << "(cavity (with bosses))" << "";
         QTest::newRow("with words for the parser") << "( zero: X0 Y0 = centre (between), Z0 = top (never cut) )" << "";
         QTest::newRow("with a mode") << "(rel (G91))" << "";
-        QTest::newRow("after a word") << "G0 X30 (to (the) side)" << "";
-        QTest::newRow("a refused place") << "X900 )" << "";
-        QTest::newRow("a refused place after words") << "G0 X900 Y70 (a (b))" << "";
+        QTest::newRow("after a word") << "G0 X30 (to the side)" << "";
         QTest::newRow("to the end of the line") << "G0 X30 ; (G91 (G20" << "";
         QTest::newRow("never closed") << "G0 X30 (no" << "";
         // More than the parser sees, or something else
         QTest::newRow("a word that only the controller sees") << "(a (b) G0 X900" << "(";
-        QTest::newRow("a word that is taken for a comment") << "(a) X900 )" << "";
+        QTest::newRow("text") << "(a (b) and X900 c)" << "";
+        QTest::newRow("text after a comma") << "(a (b), Z0 = top)" << "";
+        QTest::newRow("on for the controller only") << "(a (b) M8)" << "";
+        // Grbl refuses these, and FluidNC drops the bracket and moves
+        QTest::newRow("a word that is taken for a comment") << "(a) X900 )" << "(";
+        QTest::newRow("a place and a bracket") << "X900 )" << "(";
+        QTest::newRow("a bracket and a place") << ") X900" << "(";
+        QTest::newRow("words, then a comment in brackets") << "G0 X900 Y70 (a (b))" << "(";
+        QTest::newRow("words, then text") << "G0 X30 (to (the) side)" << "(";
+        QTest::newRow("a variable") << "(a (b) X#5)" << "(";
+        QTest::newRow("the end") << "(a (b) M30)" << "(";
         QTest::newRow("a mode that only the parser sees") << "(G91 (b))" << "(";
     }
 
@@ -527,6 +535,28 @@ private slots:
         parse(p, "G21 G90\nG0 X30 Y80 Z5\n" + line + "\nX40 Y80 Z5\n");
         QCOMPARE(p.notes().unclear(), unclear);
         if (unclear.isEmpty()) QCOMPARE(fitText(check(p), table()), QString("Fits, 50 mm spare at X\u2212"));
+    }
+
+    void systemCommands_data()
+    {
+        QTest::addColumn<QString>("line");
+        for (const char *line : { "$J=G21X900F500", "$H", "$$", "$", "[ESP800]", "{1}", "#1=5", "#<a>=5", "%" })
+            for (const char *form : { "%1", "%1 (x)", "(x) %1", "  %1", "%1 ; x", "%1 (a (b))", "(a (b)) %1", "N10 %1 (x)",
+                                      "/%1 (x)", "(x)%1(y)" }) {
+                const QString text = QString(form).replace("%1", line);
+                QTest::newRow(qPrintable(text)) << text;
+            }
+    }
+
+    void systemCommands()
+    {
+        // The controller may do anything in these
+        QFETCH(QString, line);
+        GcodeViewParse p;
+        parse(p, "G21 G90\nG0 X30 Y80 Z5\n" + line + "\nX40 Y80 Z5\n");
+        QVERIFY(!p.notes().unclear().isEmpty());
+        QCOMPARE(p.notes().unclearLine(), 3);
+        QVERIFY(!FitNotes::isHarmless(line, "G54"));
     }
 
     void aCommentThatOnlyTheParserFollows()
@@ -572,10 +602,11 @@ private slots:
         QTest::newRow("probing") << begin + "G38.2 Z-10 F50\n" << "G38.2";
         QTest::newRow("canned cycle") << begin + "G81 X5 Z-3 R1\n" << "G81";
         QTest::newRow("the first one counts") << begin + "G92 X0\nG10 L20 P1 X0\n" << "G92";
-        QTest::newRow("a setting") << begin + "$110=500\n" << "110";
-        QTest::newRow("homing") << begin + "$H\n" << "H";
-        QTest::newRow("a jog") << begin + "$J=G91X10F100\n" << "JG91";
-        QTest::newRow("a variable") << begin + "#100=5\n" << "100";
+        QTest::newRow("a setting") << begin + "$110=500\n" << "$110=500";
+        QTest::newRow("homing") << begin + "$H\n" << "$H";
+        QTest::newRow("homing with a comment") << begin + "$H (home)\n" << "$H";
+        QTest::newRow("a jog") << begin + "$J=G91X10F100\n" << "$J=G91X10F100";
+        QTest::newRow("a variable") << begin + "#100=5\n" << "#100=5";
         QTest::newRow("a mode after the move") << begin + "G0 X5 G91\n" << "G91";
         QTest::newRow("a mode before the move") << begin + "G91 G0 X5\n" << "";
         QTest::newRow("relative from the start") << "G21 G91\nG0 X10\n" << "G91";
@@ -596,6 +627,8 @@ private slots:
         QTest::newRow("an arc that only sinks") << begin + "G17 G91\nG3 Z2 I5 F100\n" << "G3";
         QTest::newRow("a line with a centre") << begin + "G1 X20 I5 F100\n" << "X20";
         QTest::newRow("a line with a word too many") << begin + "G1 X20 P5 F100\n" << "P5";
+        QTest::newRow("a character that is none") << begin + "G0 X20, Y5\n" << "G0X20,Y5";
+        QTest::newRow("a letter without a number") << begin + "G0 X20 Y\n" << "Y";
         QTest::newRow("after the end, by the machine") << begin + "M30\nG53 G0 X5\n" << "M30";
         QTest::newRow("an arc without a centre") << begin + "G2 X20 Y10 F100\n" << "G2";
         QTest::newRow("after the end") << begin + "M30\nG0 X5\n" << "M30";
@@ -638,7 +671,7 @@ private slots:
 
     void harmlessCommands()
     {
-        for (const char *line : { "", "M3 S1000", "G21 G90 G17", "g54", "G4 P2", "M8 (G92 X0)", "M5 ;G0 X5", "M8 (on (now))" })
+        for (const char *line : { "", "M3 S1000", "G21 G90 G17", "g54", "G4 P2", "M8 (G92 X0)", "M5 ;G0 X5", "M8 (on (now))", "(a (b))" })
             QVERIFY2(FitNotes::isHarmless(line, "G54"), line);
         for (const char *line : { "G92 X0", "G55", "G0 X5", "G91", "G20", "$H", "G10 L20 P1 X0", "Z5", "M30",
                 "%x = 5", "[x]", "G43.1 Z5", "G49", "G28" })
