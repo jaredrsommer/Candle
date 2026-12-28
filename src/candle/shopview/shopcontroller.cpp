@@ -68,6 +68,13 @@ bool mayTravel(const QString &words)
     return !words.startsWith('$') && mayMove(words) && !still.match(words).hasMatch();
 }
 
+// Whether a line, from words(), does nothing but turn the spindle or the coolant off
+bool turnsOff(const QString &words)
+{
+    static const QRegularExpression off("\\A(M0*[59])+\\z");
+    return off.match(words).hasMatch();
+}
+
 QString number(double mm)
 {
     return QString::number(qRound64(mm / SMALLEST) * SMALLEST, 'g', 10);
@@ -464,12 +471,12 @@ bool ShopController::takesFile() const
 
 bool ShopController::takesCommand(const QString &command)
 {
-    // Queries and unlocking go on, and what Candle itself sends at rest
+    // Queries, unlocking and turning off go on, and what Candle itself sends at rest
     static const QRegularExpression still("^\\$([$#GINXC]|\\d+=.*)?$");
     if (!isOpeningFile()) return true;
 
     const QString line = words(command);
-    if (line.startsWith('$') ? line.contains(still) : !mayMove(line)) return true;
+    if (line.startsWith('$') ? line.contains(still) : !mayMove(line) || turnsOff(line)) return true;
 
     if (line == "$H") m_main->m_homing = false;
     m_main->ui->txtConsole->appendPlainText(tr("Not sent while a file is being opened: %1").arg(command));
@@ -526,7 +533,8 @@ bool ShopController::takesRuntimeCommand(const QString &command) const
     // Until a stop is over nothing may release the machine. A reset may come
     // from anywhere: the emergency button is a script too
     static const QRegularExpression starts("[~A-Za-z$]");
-    return (!stopping() && !(isOpeningFile() && command.contains(starts))) || command == "\x18";
+    return (!stopping() && !(isOpeningFile() && command.contains(starts) && !turnsOff(words(command))))
+        || command == "\x18";
 }
 
 void ShopController::runtimeCommandSent(const QString &command)

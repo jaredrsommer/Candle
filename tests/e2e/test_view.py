@@ -994,6 +994,23 @@ class BigFile(ViewTest):
         x.click("cmdCommandSend")
         candle.wait(lambda: "G0X10" in candle.received(), what="the line when it is open")
 
+    def test_turning_off_works_while_a_file_is_opened(self):
+        candle = self.scripted(shop=True, active=False)
+        received = len(candle.received())
+        self.opening(candle, self.arcs(100000))
+        refused = "G0X11M5", "M5G1X12F100", "M3M5", "M8", "M50", "G4P1M9"
+        for command in "M5", "m9", "M05 M9 (all off)", *refused:
+            candle.tool("gcode_send", command=command, waitMs=0)
+        self.run_script(candle, "app.device.sendCommand('M5 (script)');"
+                                "app.device.sendRuntimeCommand('M9\\n');"
+                                "app.device.sendRuntimeCommand('M3S100\\n');"
+                                "app.device.sendRuntimeCommand('M5\\nG0X9\\n');")
+        self.assertTrue(self.loading(candle), "the file was opened too fast for this test")
+        self.opened(candle)
+        self.free(candle)
+        self.assertEqual([l for l in candle.received()[received:] if not re.match(r"\$[$#G]|S\d", l)],
+                         ["M5", "m9", "M05 M9 (all off)", "M5 (script)", "M9"])
+
     def test_go_to_zero_does_not_go_on(self):
         candle = self.ready_view(at="X150 Y100 Z-75")
         candle.shop("goToXY0")
