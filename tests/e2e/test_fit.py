@@ -54,10 +54,15 @@ class FitTest(ViewTest):
         return sum(is_red(c) for row in self.view_rows(candle) for c in row)
 
     def assertRed(self, candle, red=True):
-        def as_wanted():
+        # A look takes long on a busy computer, and the first one may come before the drawing
+        looks, end = 0, time.time() + 10
+        while looks < 4 or time.time() < end:
             count = self.red_pixels(candle)
-            return count > 4 if red else count == 0
-        candle.wait(as_wanted, 10, "red parts" if red else "no red parts")
+            if count > 4 if red else count == 0:
+                return
+            looks += 1
+            time.sleep(0.2)
+        self.fail(f"{count} red pixels")
 
     def top(self, candle):
         candle.click("cmdTop")
@@ -91,7 +96,6 @@ class Fit(FitTest):
         lines = file_lines(job_path("outside.nc"))
         self.assertEqual([l for l in candle.received()[start:] if l in lines], lines)
         candle.dismiss()
-        self.assertRed(candle, False)       # all of it is done
         self.assertMain(candle, "Start anyway", True)
 
     def test_a_click_is_for_what_the_button_said(self):
@@ -289,6 +293,19 @@ class NotChecked(FitTest):
 
 
 class Red(FitTest):
+    def test_what_is_done_is_not_red(self):
+        job = self.job(*START, "G1 X400 F6000", "Y20", "X200", "X0 F60", *END)
+        candle = self.ready_view(job=job, sim_args=("--set", "21=0"))
+        self.top(candle)
+        self.assertRed(candle)
+        candle.sim({"speed": 30})
+        candle.click("shopMain")
+        # Moves are done when a later one is reported, so look while the last one is under way
+        candle.wait(lambda: self.wpos(candle)[1] == 20 and self.wpos(candle)[0] < 199, 60, "the last move")
+        candle.sim({"speed": SLOW})
+        self.assertRed(candle, False)
+        self.assertEqual(candle.shop_state()["screen"], "Cutting")
+
     """Drawn red: all that is outside, however short, and nothing that is inside."""
 
     def rows_of(self, *lines):

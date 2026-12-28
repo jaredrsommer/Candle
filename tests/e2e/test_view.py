@@ -16,6 +16,7 @@ import threading
 import time
 import unittest
 import zlib
+from itertools import accumulate
 
 from harness import G54, ToolError, file_lines, shortcuts
 from test_jog_zero import FAST, JogTest
@@ -53,16 +54,24 @@ def pixels(path):
     rows, above = [], bytearray(stride)
     for y in range(height):
         kind, line = raw[y * (stride + 1)], bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
-        for i in range(stride if kind else 0):
+        if kind == 1:
+            for c in range(size):
+                line[c::size] = bytes(v & 255 for v in accumulate(line[c::size]))
+        elif kind == 2:
+            line = bytearray((a + b) & 255 for a, b in zip(line, above)) if any(line) else above
+        for i in range(stride if kind > 2 else 0):
             left = line[i - size] if i >= size else 0
             up, corner = above[i], above[i - size] if i >= size else 0
             if kind == 4:
                 p = left + up - corner
                 _, _, best = min((abs(p - v), n, v) for n, v in enumerate((left, up, corner)))
             line[i] = (line[i] + (left, up, (left + up) // 2, best if kind == 4 else 0)[kind - 1]) & 255
-        rows.append([tuple(line[x:x + 3]) for x in range(0, stride, size)])
+        # most rows are like the one before
+        rows.append(rows[-1] if rows and line == above
+                    else list(zip(line[::size], line[1::size], line[2::size])))
         above = line
     return rows
+
 
 # What small.nc does while its zero is still where the machine's own is, at the top of Z
 NO_ZERO = "Goes 5 mm past Z+"
