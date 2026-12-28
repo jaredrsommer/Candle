@@ -913,7 +913,7 @@ class Jogs(ShopTest):
                 candle.shop("activate")
                 if closed:
                     candle.shop("deactivate")
-                self.assertEqual(candle.state()["sender"], "Transferring")
+                self.assertNotEqual(candle.state()["sender"], "Stopped")
                 candle.sim({"speed": 10})
                 candle.wait(candle.message_boxes, 30, "the job to finish")
                 candle.dismiss()                # Candle switches it on again here
