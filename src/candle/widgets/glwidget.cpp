@@ -201,6 +201,11 @@ void GLWidget::setUpdating(bool updating)
     m_updating = updating;
 }
 
+void GLWidget::setInfoVisible(bool visible)
+{
+    m_infoVisible = visible;
+}
+
 bool GLWidget::vsync() const
 {
     return m_vsync;

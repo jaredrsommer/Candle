@@ -62,6 +62,7 @@
 #include "tablehistorymanager/tablehistorymanager.h"
 
 class ShopController;
+class ShopView;
 
 namespace Ui {
 class frmMain;
@@ -249,6 +250,7 @@ private slots:
     void on_mnuViewWindows_aboutToShow();
     void on_mnuViewPanels_aboutToShow();
     void on_dockVisualizer_visibilityChanged(bool visible);
+    void on_actViewShop_triggered();
     void on_sliProgram_valueChanged(int value);
 
     void onConnectionDataReceived(QString data);
@@ -470,6 +472,23 @@ private:
 
     // Shop view
     ShopController *m_shop;
+
+    // Shop view, see shopview/shopswitch.cpp
+    ShopView *m_shopView = nullptr;     // made when it is opened first
+    QWidget *m_visualizerPlaceholder = nullptr;
+    QWidget *m_consolePlaceholder = nullptr;
+    QSize m_classicMinimumSize;
+    QString m_classicVisualizerStyle;
+    struct ButtonSize { QSize size, minimum, maximum, icon; };
+    QMap<QAbstractButton*, ButtonSize> m_classicButtonSizes;
+    void setShopView(bool on);
+    bool isShopViewOpen() const;
+    bool visualizerVisible() const;
+    void loadShopView();
+    void saveShopView();
+    void applyShopLook();
+    void restoreClassicLook();
+    void updateColors();
 
     // Futures
     QFuture<void> m_updateParserFuture;

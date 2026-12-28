@@ -13,6 +13,7 @@
 #include "shopstate.h"
 
 class QAbstractButton;
+class SliderBox;
 class QScriptEngine;
 class frmMain;
 
@@ -39,6 +40,8 @@ public:
     void resetSent();                           // a soft reset is on its way
     void connectionChanged();                   // connected or disconnected
     void settingsReceived();                    // the answer to $$ was stored
+    void programLoading();                      // a file is being opened
+    void programLoaded();
     bool holdsSending() const { return m_hold.holdsSending(); }
     bool stopping() const { return m_hold.phase() == HoldSequence::Stopping; }
     bool waitsForIdle() const;                  // the last line does not end the job yet
@@ -95,6 +98,10 @@ public slots:
     void goToXY0();                             // raises Z first if it is low
     void raiseZ();
 
+    // In percent of the programmed speed, up or down from what is set now
+    void changeFeedOverride(int percent);
+    void changeSpindleOverride(int percent);
+
 signals:
     void changed(const ShopState &state);
 
@@ -138,6 +145,7 @@ private:
     void dropJog();
     void endJogBeforeClosing();
     void removeQueuedJogs();
+    void changeOverride(SliderBox *box, int percent);
     void sendJog(const QString &words, const QVector3D &direction, double feed);
     void findDirections();
     void readVector(const QString &line, const QString &name, QVector3D &value) const;
@@ -155,6 +163,24 @@ private:
     bool isPlaceKnown() const;
     bool isZeroKnown() const;
     bool isFree() const { return isReadyToMove() && !m_jogEnding && isJogOver() && isPlaceKnown(); }
+    bool isStale(int share = 1) const;
+    bool hasProgram() const;
+    bool isLoading() const;
+    bool isJogInTheWay() const;
+
+    // The conditions of the actions
+    bool mayHome() const;
+    bool mayUnlock() const;
+    bool mayStart() const;
+    bool mayPause() const;
+    bool mayResume() const;
+    bool mayStop() const { return m_active && isConnected(); }
+    bool mayStartJog() const { return m_active && !isStale() && !isLoading() && isReadyToMove(); }
+    bool mayZero() const;
+    bool mayGoToXY0() const { return mayStartJog() && isFree() && isZeroKnown() && isZeroInReach(); }
+    bool mayRaiseZ() const { return mayStartJog() && isFree() && m_limits.ready(); }
+    bool mayOverride() const { return m_active && isConnected() && !isStale(); }
+    bool mayOpen() const;
     bool isZeroInReach() const;
     bool isSpindleOff() const;
     bool isSettled() const;
@@ -188,6 +214,7 @@ private:
     bool m_placeChanged = false;                // by something else than a jog
     bool m_systemAnswered = false;
     int m_idleReports = 0;                      // in a row, with nothing answered between
+    int m_silentTicks = 0;                      // of the timer, since a report was last due or came
     Spindle m_spindle = SpindleUnknown;         // by what was answered and reported
     bool m_rawLines = false;                    // sent by a script past the sender
 

@@ -97,6 +97,8 @@ frmMain::frmMain(QWidget *parent) : QMainWindow(parent), ui(new Ui::frmMain)
 
     // Event filter
     qApp->installEventFilter(this);
+
+    loadShopView();
 }
 
 void frmMain::initVariables()
@@ -1508,7 +1510,7 @@ void frmMain::on_chkHeightMapUse_clicked(bool checked)
 
         ui->chkHeightMapUse->setChecked(false);
 
-        ui->glwVisualizer->setUpdatesEnabled(!isMinimized() && ui->dockVisualizer->isVisible());
+        ui->glwVisualizer->setUpdatesEnabled(!isMinimized() && visualizerVisible());
 
         return;
     } else {                                        // Restore original program
@@ -1542,7 +1544,7 @@ void frmMain::on_chkHeightMapUse_clicked(bool checked)
     // Update menu
     ui->actFileSaveTransformedAs->setVisible(checked);
 
-    ui->glwVisualizer->setUpdatesEnabled(!isMinimized() && ui->dockVisualizer->isVisible());
+    ui->glwVisualizer->setUpdatesEnabled(!isMinimized() && visualizerVisible());
 
     updateSliderProgramMaxValue();
 
@@ -1888,6 +1890,11 @@ void frmMain::on_tblProgram_customContextMenuRequested(const QPoint &pos)
     m_tableMenu->popup(ui->tblProgram->viewport()->mapToGlobal(pos));
 }
 
+void frmMain::on_actViewShop_triggered()
+{
+    setShopView(true);
+}
+
 void frmMain::on_mnuViewWindows_aboutToShow()
 {
     QAction *a;
@@ -1935,7 +1942,7 @@ void frmMain::on_mnuViewPanels_aboutToShow()
 
 void frmMain::on_dockVisualizer_visibilityChanged(bool visible)
 {
-    ui->glwVisualizer->setUpdatesEnabled(visible);
+    ui->glwVisualizer->setUpdatesEnabled(visible || isShopViewOpen());
 }
 
 void frmMain::on_sliProgram_valueChanged(int value)
@@ -2170,7 +2177,7 @@ void frmMain::onConnectionDataReceived(QString data)
                     }
                     m_currentDrawer->update(drawnLines);
 
-                    if (ui->chkAutoScroll->isChecked()) {
+                    if (ui->chkAutoScroll->isChecked() && !isShopViewOpen()) {
                         scrollToTableIndex(m_currentModel->index(processedCommandIndex, 0));
                     }
 
@@ -2531,7 +2538,7 @@ void frmMain::onConnectionDataReceived(QString data)
 
                         m_fileProcessedCommandIndex = ca.tableIndex;
 
-                        if (ui->chkAutoScroll->isChecked() && ca.tableIndex != -1) {
+                        if (ui->chkAutoScroll->isChecked() && ca.tableIndex != -1 && !isShopViewOpen()) {
                             scrollToTableIndex(m_currentModel->index(ca.tableIndex + 1, 0));
                         }
                     }
@@ -3541,6 +3548,8 @@ void frmMain::saveSettings()
     set.setValue("language", m_settings->language());
 
     set.endGroup();
+
+    saveShopView();
 }
 
 void frmMain::storeSettings()
@@ -4784,7 +4793,7 @@ void frmMain::updateParser()
 
     if (m_currentModel == &m_programModel) m_fileChanged = true;
 
-    ui->glwVisualizer->setUpdatesEnabled(!isMinimized() && ui->dockVisualizer->isVisible());
+    ui->glwVisualizer->setUpdatesEnabled(!isMinimized() && visualizerVisible());
 }
 
 void frmMain::updateParserInBackground()
@@ -5073,7 +5082,9 @@ GcodeParser *frmMain::beginProgramLoad(QProgressDialog &progress, QByteArray &he
     m_programModel.setSource(source);
     m_programModel.data().reserve(lineCount);
 
-    progress.setWindowModality(Qt::WindowModal);
+    // Stop has to work in the shop view, which disables everything else meanwhile
+    progress.setWindowModality(isShopViewOpen() ? Qt::NonModal : Qt::WindowModal);
+    m_shop->programLoading();
     progress.setFixedSize(progress.sizeHint());
     if (lineCount > PROGRESSMINLINES) {
         progress.show();
@@ -5105,10 +5116,11 @@ void frmMain::finishProgramLoad(const QByteArray &headerState)
     //  Update code drawer
     m_codeDrawer->update();
     ui->glwVisualizer->fitDrawable(m_codeDrawer);
-    ui->glwVisualizer->setUpdatesEnabled(!isMinimized() && ui->dockVisualizer->isVisible());
+    ui->glwVisualizer->setUpdatesEnabled(!isMinimized() && visualizerVisible());
 
     resetHeightmap();
     updateControlsState();
+    m_shop->programLoaded();
 }
 
 void frmMain::loadFileLines(QSharedPointer<LoadSource> lines, int lineCount)
@@ -5660,6 +5672,8 @@ void frmMain::updateControlsState() {
         emit deviceStateChanged(-1);
     }
 
+    ui->actViewShop->setEnabled(!m_heightMapMode);
+
     this->setWindowTitle(m_programFileName.isEmpty()
         ? m_currentProfileName + " - " + qApp->applicationDisplayName()
         : m_programFileName.mid(m_programFileName.lastIndexOf("/") + 1) + " - " + m_currentProfileName
@@ -6023,7 +6037,7 @@ bool frmMain::eventFilter(QObject *obj, QEvent *event)
 
     // Visualizer updates
     if (obj == this && event->type() == QEvent::WindowStateChange) {
-        ui->glwVisualizer->setUpdatesEnabled(!isMinimized() && ui->dockVisualizer->isVisible());
+        ui->glwVisualizer->setUpdatesEnabled(!isMinimized() && visualizerVisible());
     }
 
     // Drag & drop panels

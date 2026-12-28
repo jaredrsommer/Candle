@@ -1,0 +1,193 @@
+// This file is a part of "Candle" application.
+
+// The part of frmMain that opens and closes the shop view. It is here to keep
+// frmmain.cpp close to upstream's.
+
+#include <QLayout>
+#include <QSettings>
+
+#include "../frmmain.h"
+#include "../ui_frmmain.h"
+#include "../utils/portable.h"
+#include "../utils/util.h"
+#include "shopcontroller.h"
+#include "shopview.h"
+
+namespace {
+
+const QSize SMALLEST(1024, 768);
+
+// The mockup's colors for the 3D view
+const char *const VIEWBACKGROUND = "#151a1e";
+const char *const PATH = "#73828c";
+const char *const DONE = "#f0b64a";
+const char *const TOOL = "#e6ebee";
+const char *const OUTLINE = "#9aa8b2";
+const char *const GRID = "#2b343a";
+const char *const AXISCOLORS[] = { "#ff8577", "#7fd48b", "#7db8ff" };
+
+// The 3D view is drawn anew all the time, and with it the whole window
+const int VIEWFPS = 25;
+
+const int BUTTONSIZE = 44;
+const int ICONSIZE = 28;
+
+// Leaves a widget of the same size in its place, so that the docks do not move
+void lend(QWidget *widget, QWidget *&placeholder)
+{
+    if (!placeholder) placeholder = new QWidget;
+    placeholder->setMinimumSize(widget->minimumSizeHint().expandedTo(widget->minimumSize()));
+    placeholder->setSizePolicy(widget->sizePolicy());
+    delete widget->parentWidget()->layout()->replaceWidget(widget, placeholder);
+    placeholder->show();
+}
+
+void takeBack(QWidget *widget, QWidget *placeholder)
+{
+    delete placeholder->parentWidget()->layout()->replaceWidget(placeholder, widget);
+    placeholder->setParent(nullptr);
+    widget->show();
+}
+
+}
+
+bool frmMain::isShopViewOpen() const
+{
+    return m_shopView && !m_shopView->isHidden();
+}
+
+bool frmMain::visualizerVisible() const
+{
+    return isShopViewOpen() || ui->dockVisualizer->isVisible();
+}
+
+void frmMain::setShopView(bool on)
+{
+    // "Start" would probe the heightmap. And loadFile() is not done with the 3D view
+    if (on == isShopViewOpen() || (on && m_heightMapMode) || m_programLoading) return;
+
+    if (!m_shopView) {
+        m_shopView = new ShopView(this);
+        m_shopView->setController(m_shop);
+        connect(m_shopView, &ShopView::classicClicked, this, [=] { setShopView(false); });
+        connect(m_shopView, &ShopView::openClicked, this, [=] {
+            if (m_shop->state().mayOpen) on_cmdFileOpen_clicked();
+        });
+    }
+
+    if (on) {
+        m_classicMinimumSize = minimumSize();
+        setMinimumSize(SMALLEST);
+
+        // Before they leave: the main window's style gave them their sizes
+        m_classicVisualizerStyle = ui->glwVisualizer->styleSheet();
+        foreach (QAbstractButton *button, ui->glwVisualizer->findChildren<QAbstractButton*>()
+                 << ui->cmdCommandSend << ui->cmdClearConsole)
+            m_classicButtonSizes[button] = { button->size(), button->minimumSize(),
+                button->maximumSize(), button->iconSize() };
+
+        lend(ui->glwVisualizer, m_visualizerPlaceholder);
+        lend(ui->fraConsole, m_consolePlaceholder);
+        m_shopView->takeVisualizer(ui->glwVisualizer);
+        m_shopView->takeConsole(ui->fraConsole);
+
+        m_shop->setActive(true);
+        // A tap on Alt would open the menus below the view
+        ui->menuBar->setEnabled(false);
+        m_shopView->setGeometry(rect());
+        m_shopView->show();
+        m_shopView->raise();
+        m_shopView->setFocus();
+        applyShopLook();
+    } else {
+        // Hidden first: that lets go of a jog button
+        m_shopView->hide();
+        m_shop->setActive(false);
+        ui->menuBar->setEnabled(true);
+
+        takeBack(ui->glwVisualizer, m_visualizerPlaceholder);
+        takeBack(ui->fraConsole, m_consolePlaceholder);
+        restoreClassicLook();
+        setMinimumSize(m_classicMinimumSize);
+    }
+
+    ui->glwVisualizer->setUpdatesEnabled(!isMinimized() && visualizerVisible());
+    placeVisualizerButtons();
+}
+
+void frmMain::loadShopView()
+{
+    if (QSettings().value("General/shopView", Portable::active()).toBool()) setShopView(true);
+}
+
+void frmMain::saveShopView()
+{
+    QSettings().setValue("General/shopView", isShopViewOpen());
+}
+
+// Of the 3D view and the console. The settings keep the colors of the classic view: they
+// can be changed only there
+void frmMain::applyShopLook()
+{
+    m_codeDrawer->setColorNormal(PATH);
+    m_codeDrawer->setColorDrawn(DONE);
+    m_codeDrawer->setColorHighlight(TOOL);
+    // Red is for faults only
+    m_codeDrawer->setColorZMovement(PATH);
+    m_codeDrawer->setColorStart(OUTLINE);
+    m_codeDrawer->setColorEnd(OUTLINE);
+    m_toolDrawer->setColor(QColor(TOOL));
+    m_selectionDrawer->setColor(QColor(TOOL));
+    m_machineBoundsDrawer->setPrimaryColor(QColor(GRID));
+    m_machineBoundsDrawer->setSecondaryColor(QColor(OUTLINE));
+    m_originDrawer->setColors(QColor(AXISCOLORS[0]), QColor(AXISCOLORS[1]), QColor(AXISCOLORS[2]));
+    updateColors();
+
+    ui->glwVisualizer->setFps(qMin(VIEWFPS, m_settings->fps()));
+    ui->glwVisualizer->setColorBackground(QColor(VIEWBACKGROUND));
+    ui->glwVisualizer->setInfoVisible(false);
+    ui->glwVisualizer->setStyleSheet(QString());
+
+    foreach (QAbstractButton *button, m_classicButtonSizes.keys()) {
+        button->setFixedSize(BUTTONSIZE, BUTTONSIZE);
+        button->setIconSize(QSize(ICONSIZE, ICONSIZE));
+        Util::invertButtonIconColors(button);
+    }
+}
+
+void frmMain::restoreClassicLook()
+{
+    m_codeDrawer->setColorNormal(m_settings->colors("ToolpathNormal"));
+    m_codeDrawer->setColorDrawn(m_settings->colors("ToolpathDrawn"));
+    m_codeDrawer->setColorHighlight(m_settings->colors("ToolpathHighlight"));
+    m_codeDrawer->setColorZMovement(m_settings->colors("ToolpathZMovement"));
+    m_codeDrawer->setColorStart(m_settings->colors("ToolpathStart"));
+    m_codeDrawer->setColorEnd(m_settings->colors("ToolpathEnd"));
+    m_toolDrawer->setColor(m_settings->colors("Tool"));
+    m_selectionDrawer->setColor(m_settings->colors("ToolpathHighlight"));
+    m_machineBoundsDrawer->setPrimaryColor(m_settings->colors("GridPrimary"));
+    m_machineBoundsDrawer->setSecondaryColor(m_settings->colors("GridSecondary"));
+    m_originDrawer->setColors(Qt::red, Qt::green, Qt::blue);
+    updateColors();
+
+    ui->glwVisualizer->setFps(m_settings->fps());
+    ui->glwVisualizer->setColorBackground(m_settings->colors("VisualizerBackground"));
+    ui->glwVisualizer->setInfoVisible(true);
+    ui->glwVisualizer->setStyleSheet(m_classicVisualizerStyle);
+    for (auto size = m_classicButtonSizes.constBegin(); size != m_classicButtonSizes.constEnd(); ++size) {
+        size.key()->setMinimumSize(size->minimum);
+        size.key()->setMaximumSize(size->maximum);
+        size.key()->resize(size->size);
+        size.key()->setIconSize(size->icon);
+    }
+    adjustButtonIconColors();
+}
+
+void frmMain::updateColors()
+{
+    // Not while a thread rebuilds the toolpath: it updates the drawer itself when done
+    if (!m_updateParserFuture.isRunning()) m_codeDrawer->update();
+    m_toolDrawer->update();
+    m_selectionDrawer->update();
+    m_machineBoundsDrawer->update();
+}

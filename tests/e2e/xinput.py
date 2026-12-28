@@ -15,7 +15,7 @@ from harness import shortcuts
 
 # X key codes of the evdev layout Xvfb uses
 KEYS = {"KP_2": 88, "KP_4": 83, "KP_5": 84, "KP_6": 85, "KP_8": 80, "Num_Lock": 77,
-        "Shift": 50, "Tab": 23, "space": 65}
+        "Shift": 50, "Tab": 23, "space": 65, "Return": 36, "KP_Enter": 104, "F9": 75}
 
 
 KEYPAD = 0x20000000     # Qt::KeypadModifier
@@ -93,6 +93,18 @@ class XInput:
     def _focus(self, window):
         self.x.XSetInputFocus(self.display, ctypes.c_ulong(window), 2, 0)
         self._sync()
+
+    def resize(self, width, height):
+        """Candle's main window, as its user would drag it."""
+        window, _, _ = self._main_window()
+        self.x.XMoveResizeWindow(self.display, ctypes.c_ulong(window), 0, 0, width, height)
+        self._sync()
+
+    def click(self, name):
+        """A real click: goes to whatever is on top there."""
+        self.point(name)
+        self.button(True)
+        self.button(False)
 
     def key(self, name, down):
         self.xtst.XTestFakeKeyEvent(self.display, KEYS[name], int(down), 0)

@@ -1,5 +1,5 @@
 # Unit tests: each one compiles only the sources it needs, not the whole program
-find_package(Qt5 COMPONENTS Core Gui Test REQUIRED)
+find_package(Qt5 COMPONENTS Core Gui Widgets Test REQUIRED)
 
 function(candle_unit_test name)
     add_executable(${name} unit/${name}.cpp ${ARGN})
@@ -15,3 +15,10 @@ candle_unit_test(tst_holdsequence
 candle_unit_test(tst_machinelimits
     ${CMAKE_SOURCE_DIR}/src/candle/shopview/machinelimits.cpp)
 target_link_libraries(tst_machinelimits PRIVATE Qt5::Gui)
+
+candle_unit_test(tst_shopbuttons
+    ${CMAKE_SOURCE_DIR}/src/candle/shopview/shopbuttons.cpp
+    ${CMAKE_SOURCE_DIR}/src/candle/shopview/shopbuttons.h)
+target_link_libraries(tst_shopbuttons PRIVATE Qt5::Widgets)
+# Without a display
+set_tests_properties(tst_shopbuttons PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)

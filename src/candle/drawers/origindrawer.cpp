@@ -8,6 +8,14 @@ OriginDrawer::OriginDrawer()
     setWorldScale(10.0);
 }
 
+void OriginDrawer::setColors(const QColor &x, const QColor &y, const QColor &z)
+{
+    m_colors[0] = Util::colorToVector(x);
+    m_colors[1] = Util::colorToVector(y);
+    m_colors[2] = Util::colorToVector(z);
+    update();
+}
+
 bool OriginDrawer::updateData()
 {
     m_lines = {
@@ -73,6 +81,10 @@ bool OriginDrawer::updateData()
         {QVector3D(0.1f, 0, 1.0f), QVector3D(0, 0, 1.0f), QVector3D(), VertexDataTypeLine},
         {QVector3D(0.25f, 0, 1.0f), QVector3D(0, 0, 1.0f), QVector3D(), VertexDataTypeLine}
     };
+
+    for (VertexData &vertex : m_lines)
+        vertex.color = vertex.color.x() * m_colors[0] + vertex.color.y() * m_colors[1]
+            + vertex.color.z() * m_colors[2];
 
     return true;
 }

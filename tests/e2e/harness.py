@@ -192,8 +192,11 @@ def shortcuts(**keys):
     return text
 
 
-def config_text(settings):
-    """Candle.conf with one "Default" profile holding the given settings."""
+def config_text(settings, shop=None):
+    """Candle.conf with one "Default" profile holding the given settings.
+
+    shop: whether the shop view is to open, or None to leave that to Candle.
+    """
     blob = struct.pack(">I", len(settings)) + b"".join(
         _string("General/" + key) + _value(value) for key, value in settings.items())
     # QSettings' @Variant() uses the Qt 4.0 format: no null flags, and the user
@@ -203,7 +206,8 @@ def config_text(settings):
     profiles = struct.pack(">II", 9, 1) + profile  # 9 = QVariantList, 1 entry
     escaped = "".join(f"\\x{byte:x}" for byte in profiles)
     # "[%General]" is how QSettings spells a group that is really called General.
-    return f"[%General]\nprofiles=@Variant({escaped})\n"
+    text = f"[%General]\nprofiles=@Variant({escaped})\n"
+    return text if shop is None else text + f"shopView={str(shop).lower()}\n"
 
 
 # --- processes -------------------------------------------------------------
@@ -237,17 +241,18 @@ class Candle:
     """Candle connected to a freshly started simulator. See the module text.
 
     job          G-code file to load once connected (a name in jobs/ or a path)
-    shop         reserved for the shop view, which does not exist yet
+    shop         start in the shop view (True), or in the view Candle chooses (None)
     home_sign    homing direction of the simulated machine, per axis
     allow_motion start Candle with --mcp-allow-motion
     settings     more Candle settings, by the names storeSettings() uses
     sim_args     more firmwaresim.py options, e.g. ("--accept-m6",)
+    portable     run a copy with portable.ini, in the temporary folder
     """
 
     def __init__(self, job=None, shop=False, home_sign=HOME_SIGN, *, allow_motion=True,
-                 settings=None, sim_args=(), binary=None):
-        if shop:
-            raise NotImplementedError("Candle has no shop view yet")
+                 settings=None, sim_args=(), binary=None, portable=False):
+        self.shop_view = shop
+        self.portable = portable
         self.job = job
         self.home_sign = home_sign
         self.allow_motion = allow_motion
@@ -268,6 +273,8 @@ class Candle:
         self._check_binary()
         self.dir = tempfile.mkdtemp(prefix="candle-e2e-")
         try:
+            if self.portable:
+                self._copy_portable()
             self._start_sim()
             self._start_xvfb()
             self._start_candle()
@@ -303,6 +310,17 @@ class Candle:
                     "or set CANDLE_E2E_ALLOW_STALE=1 to test it anyway.")
         if not shutil.which("Xvfb"):
             raise RuntimeError("Xvfb is not installed (package xvfb)")
+
+    def _copy_portable(self):
+        folder = os.path.join(self.dir, "portable")
+        source = os.path.dirname(self.binary)
+        os.mkdir(folder)
+        for name in os.listdir(source):
+            if os.path.join(source, name) != self.binary:
+                os.symlink(os.path.join(source, name), os.path.join(folder, name))
+        # Candle looks beside the real program
+        self.binary = shutil.copy2(self.binary, folder)
+        open(os.path.join(folder, "portable.ini"), "w").close()
 
     def _close(self, failed):
         """Shut everything down. Every step runs, whatever an earlier one did."""
@@ -405,14 +423,18 @@ class Candle:
 
     def _start_candle(self):
         env = self._environment()
-        conf = os.path.join(env["XDG_CONFIG_HOME"], "Candle")
-        os.makedirs(conf, exist_ok=True)
-        with open(os.path.join(conf, "Candle.conf"), "w") as f:
-            f.write(config_text({
-                **FIRST_RUN_DEFAULTS,
-                "connectionType": 1,  # Telnet
-                "telnetAddress": "127.0.0.1", "telnetPort": self.port,
-                **self.settings}))
+        if self.portable:
+            conf = os.path.join(self.dir, "portable", "settings", "Candle", "Candle.ini")
+        else:
+            conf = os.path.join(env["XDG_CONFIG_HOME"], "Candle", "Candle.conf")
+        if not os.path.exists(conf):            # restart() keeps what Candle saved
+            os.makedirs(os.path.dirname(conf))
+            with open(conf, "w") as f:
+                f.write(config_text({
+                    **FIRST_RUN_DEFAULTS,
+                    "connectionType": 1,  # Telnet
+                    "telnetAddress": "127.0.0.1", "telnetPort": self.port,
+                    **self.settings}, self.shop_view))
 
         # Candle cannot pick its own MCP port, so another program may take the
         # chosen one first: check who answers, and try again with another port.
@@ -439,6 +461,15 @@ class Candle:
                 return
             _stop(self._candle)
         raise AssertionError("could not get a port for Candle")
+
+    def restart(self):
+        """Close Candle as its user would, and start it again."""
+        self.trigger("actFileExit")
+        code = self._candle.wait(20)
+        if code:
+            raise RuntimeError(f"Candle ended with {code}")
+        self._start_candle()
+        self._wait_connected()
 
     def _wait_connected(self):
         def connected():
@@ -562,6 +593,9 @@ class Candle:
 
     def enabled(self, name):
         return self._widget(name).get("enabled", True)
+
+    def visible(self, name):
+        return self._widget(name).get("visible", True)
 
     def shot(self, path):
         """Save a screenshot of the main window and any dialogs to a PNG."""

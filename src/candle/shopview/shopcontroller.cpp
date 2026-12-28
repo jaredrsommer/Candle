@@ -21,6 +21,7 @@ const int FRESHTIME = 1000;         // a status report older than this proves no
 const int QUERYTIME = 300;          // ask for a status when none came for this long
 const int RESETTIME = 2000;         // for the controller to answer a reset
 const int REQUESTTIME = 3000;       // home and unlock wait this long for a reset
+const int STALETIME = 2000;         // without a report, and what is shown is old
 const int SETTINGSTIME = 900;       // frmMain asks for the settings 1 s after a reset
 const int SETTLETIME = 3000;        // and gets no answer if it takes longer than this
 
@@ -137,6 +138,7 @@ void ShopController::setActive(bool active)
     if (m_active == active) return;
 
     m_active = active;
+    m_silentTicks = 0;
     // First: ending a job would switch keyboard control on again, and it be refused
     // before switchJogging() has seen that it was on
     switchJogging();
@@ -157,17 +159,7 @@ void ShopController::setActive(bool active)
 
 void ShopController::home()
 {
-    if (!m_active) return;
-
-    switch (screen()) {
-    case ShopState::Locked:
-    case ShopState::Ready:
-    case ShopState::Stopped:
-    case ShopState::Alarm:
-        break;
-    default:
-        return;
-    }
+    if (!mayHome()) return;
 
     ask(HomeRequest);
     notify();
@@ -175,7 +167,7 @@ void ShopController::home()
 
 void ShopController::unlock()
 {
-    if (!m_active || (screen() != ShopState::Locked && screen() != ShopState::Alarm)) return;
+    if (!mayUnlock()) return;
 
     ask(UnlockRequest);
     notify();
@@ -183,10 +175,7 @@ void ShopController::unlock()
 
 void ShopController::start()
 {
-    if (!m_active || !state().hasProgram || !isSettled()) return;
-    if (screen() != ShopState::Ready && screen() != ShopState::Stopped) return;
-    if (m_deviceState != frmMain::DeviceIdle || !m_restoreSystem.isEmpty()
-            || m_holding || !isJogOver()) return;
+    if (!mayStart()) return;
 
     m_main->on_cmdFileSend_clicked();
     notify();
@@ -194,8 +183,7 @@ void ShopController::start()
 
 void ShopController::pause()
 {
-    // Grbl takes no hold in check mode, where nothing moves
-    if (!m_active || screen() != ShopState::Cutting || m_deviceState == frmMain::DeviceCheck) return;
+    if (!mayPause()) return;
 
     m_held = true;
     apply(m_hold.pause(m_clock.elapsed()));
@@ -204,10 +192,7 @@ void ShopController::pause()
 
 void ShopController::resume()
 {
-    if (!m_active) return;
-
-    const ShopState::Screen current = screen();
-    if (current != ShopState::Paused && current != ShopState::ChangingTool) return;
+    if (!mayResume()) return;
 
     if (m_hold.phase() == HoldSequence::Paused) {
         apply(m_hold.resume());
@@ -217,7 +202,7 @@ void ShopController::resume()
     } else if (m_main->m_senderState == frmMain::SenderPaused
             || m_main->m_senderState == frmMain::SenderChangingTool) {
         // Paused in the classic view, or by M6
-        if (m_main->ui->cmdFilePause->isEnabled()) m_main->ui->cmdFilePause->click();
+        m_main->ui->cmdFilePause->click();
     } else {
         // Held by something else
         apply(HoldSequence::SendResume);
@@ -227,7 +212,7 @@ void ShopController::resume()
 
 void ShopController::stop()
 {
-    if (!m_active || !isConnected()) return;
+    if (!mayStop()) return;
 
     m_stopped = true;
     m_request = NoRequest;
@@ -265,7 +250,7 @@ void ShopController::jogStart(QVector3D direction)
     if (m_goTo != NotGoing) endJog();
 
     for (int i = 0; i < 3; i++) direction[i] = direction[i] > 0 ? 1 : direction[i] < 0 ? -1 : 0;
-    if (!direction.isNull() && isReadyToMove()) {
+    if (!direction.isNull() && mayStartJog()) {
         m_jogDirection = direction;
         m_jogStep = m_step;
         m_jogFeed = JOGSPEEDS[m_jogSpeed];
@@ -305,10 +290,7 @@ void ShopController::zero(QString axes)
 {
     static const QRegularExpression valid("^[XYZ]0( [XYZ]0)*$");
 
-    if (!m_active || !isFree() || !valid.match(axes).hasMatch()) return;
-    // Another coordinate system is being selected
-    foreach (const CommandAttributes &ca, m_main->m_commands)
-        if (!systemOf(words(ca.command)).isEmpty()) return;
+    if (!mayZero() || !valid.match(axes).hasMatch()) return;
 
     m_main->sendCommand(QString("G10 L20 P%1 %2").arg(m_coordinateSystem.mid(1).toInt() - 53).arg(axes),
         -1, m_main->m_settings->showUICommands());
@@ -317,7 +299,7 @@ void ShopController::zero(QString axes)
 
 void ShopController::goToXY0()
 {
-    if (!m_active || !isFree() || !isZeroKnown() || !isZeroInReach()) return;
+    if (!mayGoToXY0()) return;
 
     // Never down, and never into the end of travel
     m_safeHeight = qMax<double>(m_position.z(),
@@ -333,11 +315,32 @@ void ShopController::goToXY0()
 
 void ShopController::raiseZ()
 {
-    if (!m_active || !isFree() || !m_limits.ready()) return;
+    if (!mayRaiseZ()) return;
 
     const double distance = m_limits.jogDistance(2, 1, m_position.z(), RAISE);
     m_jogs = 0;                 // no press sent this
     if (distance >= SMALLEST) sendJog("G91Z" + number(distance), QVector3D(0, 0, 1), ZSPEED);
+    notify();
+}
+
+void ShopController::changeFeedOverride(int percent)
+{
+    changeOverride(m_main->ui->slbFeedOverride, percent);
+}
+
+void ShopController::changeSpindleOverride(int percent)
+{
+    changeOverride(m_main->ui->slbSpindleOverride, percent);
+}
+
+// frmMain steers towards what the box is set to, with every report
+void ShopController::changeOverride(SliderBox *box, int percent)
+{
+    if (!mayOverride()) return;
+
+    const int value = box->isChecked() ? box->value() : 100;
+    box->setValue(qBound(box->minimum(), value + percent, box->maximum()));
+    box->setChecked(true);
     notify();
 }
 
@@ -353,6 +356,7 @@ void ShopController::rawLine(const QString &line)
         // Until the reset is answered these are reports from before it
         if (!m_main->m_reseting) statusLine(line);
     } else if (line == "ok") {
+        if (isHoming()) m_silentTicks = 0;      // reports come again
         answerLine(true);
     } else if (line.startsWith("error")) {
         answerLine(false);
@@ -388,7 +392,9 @@ void ShopController::resetSent()
     m_hold.clear();
     m_held = false;
     m_settled = false;
+    m_silentTicks = 0;
     m_resetTime = m_clock.elapsed();
+    m_readyTime = m_resetTime;              // at the earliest: isSettled() counts from it
 }
 
 void ShopController::connectionChanged()
@@ -399,6 +405,7 @@ void ShopController::connectionChanged()
     m_stopped = false;
     m_alarm = 0;
     m_alarmNeedsReset = false;
+    m_silentTicks = 0;
 
     // The machine may go on with it by itself. It is ended as soon as it can be reached
     if (!isConnected() && m_active)
@@ -430,6 +437,18 @@ void ShopController::settingsReceived()
 {
     const QMap<int, float> &settings = m_main->m_settings->deviceSettings();
     m_limits.setTravel(QVector3D(settings.value(130), settings.value(131), settings.value(132)));
+    notify();
+}
+
+void ShopController::programLoading()
+{
+    notify();
+}
+
+void ShopController::programLoaded()
+{
+    // The stop was about the program before, unless it is still going on
+    if (screen() != ShopState::Stopping) m_stopped = false;
     notify();
 }
 
@@ -543,6 +562,7 @@ void ShopController::statusLine(const QString &line)
     const int stateBefore = m_deviceState;
     m_deviceState = m_main->m_deviceStatuses.key(name.match(line).captured(1), frmMain::DeviceUnknown);
     m_statusTime = m_clock.elapsed();
+    m_silentTicks = 0;
     m_idleReports = m_deviceState == frmMain::DeviceIdle ? m_idleReports + 1 : 0;
     m_justReset = false;
     m_moveAnswered = false;
@@ -771,10 +791,6 @@ void ShopController::reset(bool positionLost)
 
 void ShopController::ask(Request request)
 {
-    // Homing would come between a jog and its release. In an alarm nothing moves, and a
-    // reset ends everything
-    if (!m_alarm && m_deviceState != frmMain::DeviceAlarm && !needsReset() && isJogUnderWay()) return;
-
     // Grbl may report only when homing is over, and then a press would start
     dropJog();
     if (needsReset()) reset(true);
@@ -1089,9 +1105,13 @@ void ShopController::onTimer()
     const qint64 now = m_clock.elapsed();
     const ShopState::Screen before = screen();
 
+    // Nothing is due while homing and after a limit alarm. Counted in ticks, so that the
+    // time Candle itself was busy does not look like silence
+    if (isHoming() || m_alarmNeedsReset) m_silentTicks = 0; else m_silentTicks++;
+
     // Reports may be rare, or off while a message box is open
-    if ((m_hold.holdsSending() || !m_restoreSystem.isEmpty() || m_jogEnding) && isConnected()
-            && m_main->m_resetCompleted && !isHoming()
+    const bool wanted = m_hold.holdsSending() || !m_restoreSystem.isEmpty() || m_jogEnding;
+    if ((wanted || isStale(2)) && isConnected() && m_main->m_resetCompleted && !isHoming()
             && now - qMax(m_statusTime, m_queryTime) >= QUERYTIME) {
         m_queryTime = now;
         m_main->m_currentConnection->send("?");
@@ -1107,7 +1127,8 @@ void ShopController::onTimer()
 
     if (!m_active && !m_hold.holdsSending() && m_restoreSystem.isEmpty() && !m_keysHeld && !m_jogEnding)
         m_timer.stop();
-    if (screen() != before) notify();
+    // Much of what the buttons wait for is only a matter of time
+    if (m_active || screen() != before) notify();
 }
 
 void ShopController::onSenderStateChanged(int state)
@@ -1181,12 +1202,112 @@ bool ShopController::isJogOver() const
 // an alarm, a stop or a pause, and not disconnected
 bool ShopController::isReadyToMove() const
 {
+    // While the tool is changed the job waits for resume()
+    const bool changingTool = m_main->m_senderState == frmMain::SenderChangingTool
+        && m_main->m_settings->toolChangePause();
     if (!isSettled() || !m_restoreSystem.isEmpty() || m_request != NoRequest
-            || m_main->m_senderState != frmMain::SenderStopped
+            || (m_main->m_senderState != frmMain::SenderStopped && !changingTool)
             || (m_deviceState != frmMain::DeviceIdle && m_deviceState != frmMain::DeviceJog)) return false;
 
     const ShopState::Screen current = screen();
-    return current == ShopState::Ready || current == ShopState::Stopped || current == ShopState::Jogging;
+    return current == ShopState::Ready || current == ShopState::Stopped || current == ShopState::Jogging
+        || current == ShopState::ChangingTool;
+}
+
+// No report came for too long, though one was due. A part of that time is asked for with
+// share: 2 for a half
+bool ShopController::isStale(int share) const
+{
+    const int limit = qMax(STALETIME, 3 * m_main->m_timerStateQuery.interval());
+    return isConnected() && m_silentTicks * TIMERINTERVAL >= limit / share;
+}
+
+bool ShopController::isLoading() const
+{
+    return m_main->m_programLoading;
+}
+
+// Homing would come between a jog and its release. In an alarm nothing moves, and a
+// reset ends everything
+bool ShopController::isJogInTheWay() const
+{
+    return !m_alarm && m_deviceState != frmMain::DeviceAlarm && !needsReset() && isJogUnderWay();
+}
+
+bool ShopController::mayHome() const
+{
+    if (!m_active || isLoading() || isJogInTheWay()) return false;
+
+    const ShopState::Screen current = screen();
+    return current == ShopState::Locked || current == ShopState::Ready
+        || current == ShopState::Stopped || current == ShopState::Alarm;
+}
+
+bool ShopController::mayUnlock() const
+{
+    return mayHome() && (screen() == ShopState::Locked || screen() == ShopState::Alarm);
+}
+
+bool ShopController::mayStart() const
+{
+    if (!m_active || isStale() || isLoading() || !hasProgram() || !isSettled()) return false;
+    if (screen() != ShopState::Ready && screen() != ShopState::Stopped) return false;
+    return m_deviceState == frmMain::DeviceIdle && m_restoreSystem.isEmpty() && !m_holding && isJogOver();
+}
+
+bool ShopController::mayPause() const
+{
+    // Grbl takes no hold in check mode, where nothing moves
+    return m_active && screen() == ShopState::Cutting && m_deviceState != frmMain::DeviceCheck;
+}
+
+bool ShopController::mayResume() const
+{
+    if (!m_active || isStale()) return false;
+
+    const ShopState::Screen current = screen();
+    if (current != ShopState::Paused && current != ShopState::ChangingTool) return false;
+    if (m_hold.phase() == HoldSequence::Paused) return true;
+
+    // A jog during the tool change: Grbl refuses the program's lines until it is over
+    if (current == ShopState::ChangingTool
+            && (isJogUnderWay() || m_jogWaiting || m_goTo != NotGoing)) return false;
+    return (m_main->m_senderState != frmMain::SenderPaused && m_main->m_senderState != frmMain::SenderChangingTool)
+        || m_main->ui->cmdFilePause->isEnabled();
+}
+
+bool ShopController::mayZero() const
+{
+    if (!mayStartJog() || !isFree()) return false;
+
+    // Another coordinate system is being selected
+    foreach (const CommandAttributes &ca, m_main->m_commands)
+        if (!systemOf(words(ca.command)).isEmpty()) return false;
+    return true;
+}
+
+bool ShopController::mayOpen() const
+{
+    if (!m_active || isLoading() || m_main->m_senderState != frmMain::SenderStopped) return false;
+
+    switch (screen()) {
+    case ShopState::Disconnected:
+    case ShopState::Locked:
+    case ShopState::Alarm:
+        return true;
+    case ShopState::Ready:
+    case ShopState::Stopped:
+        // Its dialog would cover the button that is held
+        return !isJogUnderWay() && !m_jogWaiting && m_goTo == NotGoing;
+    default:
+        return false;
+    }
+}
+
+// The table always ends with an empty row
+bool ShopController::hasProgram() const
+{
+    return !isLoading() && m_main->m_currentModel->rowCount() > 1 && !m_main->m_heightMapMode;
 }
 
 // Whether m_position still counts, but for jogs
@@ -1329,16 +1450,19 @@ ShopState ShopController::state() const
         m_main->toMetric(ui->txtMPosZ->value()));
     s.homed = m_homed;
     s.unlocked = m_unlocked;
+    s.sizeKnown = m_limits.sizeKnown();
     s.limitsKnown = m_limits.ready();
+    s.zeroInReach = isZeroInReach();
     s.jogStep = m_step;
     s.jogSpeed = m_jogSpeed;
     s.alarm = m_alarm;
     s.notice = m_notice;
     s.coordinateSystem = m_restoreSystem.isEmpty() ? m_coordinateSystem : m_restoreSystem;
 
-    // The table always ends with an empty row
-    s.lines = qMax(0, m_main->m_currentModel->rowCount() - 1);
-    s.hasProgram = s.lines > 0 && !m_main->m_heightMapMode;
+    s.stale = isStale();
+    s.loading = isLoading();
+    s.hasProgram = hasProgram();
+    s.lines = s.loading ? 0 : qMax(0, m_main->m_currentModel->rowCount() - 1);
     s.file = QFileInfo(m_main->m_programFileName).fileName();
     if (m_main->m_senderState != frmMain::SenderStopped || m_stopped)
         s.line = qMin(s.lines, m_main->m_fileProcessedCommandIndex + 1);
@@ -1347,6 +1471,19 @@ ShopState ShopController::state() const
     s.remaining = QTime(0, 0).addSecs(qMax(0, s.elapsed.secsTo(ui->glwVisualizer->estimatedTime())));
     s.feedOverride = ui->slbFeedOverride->currentValue();
     s.spindleOverride = ui->slbSpindleOverride->currentValue();
+
+    s.mayHome = mayHome();
+    s.mayUnlock = mayUnlock();
+    s.mayStart = mayStart();
+    s.mayPause = mayPause();
+    s.mayResume = mayResume();
+    s.mayStop = mayStop();
+    s.mayJog = mayStartJog();
+    s.mayZero = mayZero();
+    s.mayGoToXY0 = mayGoToXY0();
+    s.mayRaiseZ = mayRaiseZ();
+    s.mayOverride = mayOverride();
+    s.mayOpen = mayOpen();
 
     return s;
 }

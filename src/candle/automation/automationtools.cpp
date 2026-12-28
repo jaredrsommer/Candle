@@ -364,7 +364,11 @@ QJsonObject AutomationTools::shopStateObject() const
     state["machine"] = machine;
     state["homed"] = s.homed;
     state["unlocked"] = s.unlocked;
+    state["sizeKnown"] = s.sizeKnown;
     state["limitsKnown"] = s.limitsKnown;
+    state["zeroInReach"] = s.zeroInReach;
+    state["stale"] = s.stale;
+    state["loading"] = s.loading;
     state["jogStep"] = s.jogStep;
     state["jogSpeed"] = s.jogSpeed;
     state["hasProgram"] = s.hasProgram;
@@ -378,6 +382,16 @@ QJsonObject AutomationTools::shopStateObject() const
     state["remaining"] = s.remaining.toString("hh:mm:ss");
     state["feedOverride"] = s.feedOverride;
     state["spindleOverride"] = s.spindleOverride;
+
+    const QPair<const char*, bool> actions[] = {
+        { "home", s.mayHome }, { "unlock", s.mayUnlock }, { "start", s.mayStart },
+        { "pause", s.mayPause }, { "resume", s.mayResume }, { "stop", s.mayStop },
+        { "jog", s.mayJog }, { "zero", s.mayZero }, { "goToXY0", s.mayGoToXY0 },
+        { "raiseZ", s.mayRaiseZ }, { "override", s.mayOverride }, { "open", s.mayOpen }
+    };
+    QJsonArray may;
+    for (const auto &action : actions) if (action.second) may.append(action.first);
+    state["may"] = may;
     return state;
 }
 
@@ -1183,6 +1197,7 @@ void AutomationTools::call(const QString &tool, const QJsonObject &args, ResultC
             }
 
             if (!w->isEnabled()) node["enabled"] = false;
+            if (w->hasFocus()) node["focus"] = true;
             if (hidden) node["visible"] = false;
             if (w->isWindow() && !w->windowTitle().isEmpty()) node["title"] = w->windowTitle();
 

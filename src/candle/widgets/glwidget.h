@@ -37,6 +37,8 @@ public:
     void setFrontView();
     void setLeftView();
 
+    void setInfoVisible(bool visible);      // the texts in the corners
+
     int fps();
     void setFps(int fps);
 
@@ -163,6 +165,7 @@ private:
     Overlay *m_overlay;
 
     bool m_updating;
+    bool m_infoVisible = true;
 
 protected:
     void initializeGL() override;
