@@ -2073,7 +2073,7 @@ void frmMain::onConnectionDataReceived(QString data)
                 -QVector3D(
                     toMetric(workOffset.x()),
                     toMetric(workOffset.y()),
-                    m_settings->referenceZPlus()
+                    (m_shop->limits().ready() ? m_settings->machineBounds().z() < 0 : m_settings->referenceZPlus())
                         ? toMetric(workOffset.z()) - m_settings->machineBounds().z()
                         : toMetric(workOffset.z())
                 ));
@@ -6315,11 +6315,16 @@ void frmMain::jogStep()
 
 double frmMain::holdJogDistance(const QVector4D &j)
 {
-    // Bounds
-    QVector3D b = m_settings->machineBounds();
     // Current machine coords
     // TODO: get from boxes
     QVector3D m(toMetric(m_storedVars.Mx()), toMetric(m_storedVars.My()), toMetric(m_storedVars.Mz()));
+
+    // Once homed the ends of travel are known
+    const MachineLimits &limits = m_shop->limits();
+    if (limits.ready()) return limits.jogDistance(j.toVector3D(), m, (limits.max() - limits.min()).length());
+
+    // Bounds
+    QVector3D b = m_settings->machineBounds();
     // Distance to bounds
     QVector3D t;
     // Minimum distance to bounds
@@ -6584,25 +6589,35 @@ void frmMain::processSettingsResponse(QString response)
     }
     if (set.contains(13)) m_settings->setUnits(set[13]);
     if (set.contains(20)) m_settings->setSoftLimitsEnabled(set[20]);
-    if (set.contains(22)) {
-        m_settings->setHomingEnabled(set[22]);
-        m_machineBoundsDrawer->setVisible(set[22]);
-    }
+    if (set.contains(22)) m_settings->setHomingEnabled(set[22]);
     if (set.contains(110)) m_settings->setRapidSpeed(set[110]);
     if (set.contains(120)) m_settings->setAcceleration(set[120]);
-    if (set.contains(130) && set.contains(131) && set.contains(132)
-            && set[130] > 0 && set[131] > 0 && set[132] > 0) {
-        m_settings->setMachineBounds(QVector3D(
-            m_settings->referenceXPlus() ? -set[130] : set[130],
-            m_settings->referenceYPlus() ? -set[131] : set[131],
-            m_settings->referenceZPlus() ? -set[132] : set[132]));
-        m_machineBoundsDrawer->setBorderRect(QRectF(0, 0,
-            m_settings->referenceXPlus() ? -set[130] : set[130],
-            m_settings->referenceYPlus() ? -set[131] : set[131]));
-    }
 
     m_settings->setDeviceSettings(set);
     m_shop->settingsReceived();
+    updateMachineBounds();
+}
+
+void frmMain::updateMachineBounds()
+{
+    const QMap<int, float> &set = m_settings->deviceSettings();
+    const MachineLimits &limits = m_shop->limits();
+
+    if (set.contains(22))
+        m_machineBoundsDrawer->setVisible(set[22] && (!m_shop->isActive() || limits.ready()));
+
+    if (set.value(130) > 0 && set.value(131) > 0 && set.value(132) > 0) {
+        // Once homed the machine has shown on which side of zero its travel lies
+        const QVector3D low = limits.min();
+        const bool below[] = { limits.ready() ? low.x() < 0 : m_settings->referenceXPlus(),
+            limits.ready() ? low.y() < 0 : m_settings->referenceYPlus(),
+            limits.ready() ? low.z() < 0 : m_settings->referenceZPlus() };
+        const QVector3D bounds(below[0] ? -set[130] : set[130], below[1] ? -set[131] : set[131],
+            below[2] ? -set[132] : set[132]);
+
+        m_settings->setMachineBounds(bounds);
+        m_machineBoundsDrawer->setBorderRect(QRectF(0, 0, bounds.x(), bounds.y()));
+    }
 }
 
 bool frmMain::actionLessThan(const QAction *a1, const QAction *a2)

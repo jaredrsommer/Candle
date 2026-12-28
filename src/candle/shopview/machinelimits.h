@@ -15,6 +15,7 @@ public:
     // referencePlus decides for an axis that is at exactly 0: true means -travel to 0
     void learnDirections(const QVector3D &homePos, const bool referencePlus[3]);
     void clearHomed() { m_homed = false; }
+    bool isHomed() const { return m_homed; }
 
     bool sizeKnown() const;
     bool ready() const { return sizeKnown() && m_homed; }

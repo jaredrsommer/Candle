@@ -304,6 +304,18 @@ QJsonObject AutomationTools::machineStateObject() const
             }
     }
 
+    // Machine outline, in work coordinates and millimetres
+    const QRectF border = m_main->m_machineBoundsDrawer->borderRect();
+    const QVector3D shift = m_main->m_machineBoundsDrawer->translation().column(3).toVector3D();
+    QJsonObject outline;
+    outline["visible"] = m_main->m_machineBoundsDrawer->visible();
+    outline["left"] = border.left() + shift.x();
+    outline["right"] = border.right() + shift.x();
+    outline["front"] = border.top() + shift.y();
+    outline["back"] = border.bottom() + shift.y();
+    outline["z"] = shift.z();
+    state["outline"] = outline;
+
     state["program"] = programSummaryObject();
     return state;
 }

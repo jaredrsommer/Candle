@@ -584,6 +584,7 @@ private:
     void completeTransfer();
     QString getLineInitCommands(int row);
     void processSettingsResponse(QString response);
+    void updateMachineBounds();
 
     static bool actionLessThan(const QAction *a1, const QAction *a2);
     static bool actionTextLessThan(const QAction *a1, const QAction *a2);

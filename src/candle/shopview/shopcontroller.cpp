@@ -138,6 +138,7 @@ void ShopController::setActive(bool active)
     } else {
         m_request = NoRequest;
     }
+    m_main->updateMachineBounds();      // the outline is hidden until the machine is homed
 
     notify();
 }
@@ -999,6 +1000,7 @@ void ShopController::findDirections()
     const bool plus[3] = { settings->referenceXPlus(), settings->referenceYPlus(), settings->referenceZPlus() };
     m_directionsWanted = false;
     m_limits.learnDirections(m_position, plus);
+    m_main->updateMachineBounds();
 }
 
 bool ShopController::keyboardControlLoaded(bool on)
@@ -1019,7 +1021,9 @@ void ShopController::forgetPosition()
     m_homed = false;
     m_unlocked = false;
     m_directionsWanted = false;
+    if (!m_limits.isHomed()) return;
     m_limits.clearHomed();
+    m_main->updateMachineBounds();
 }
 
 void ShopController::forgetOffsets(bool restore)
