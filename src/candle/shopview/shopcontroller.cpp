@@ -202,7 +202,7 @@ void ShopController::pause()
     if (!mayPause()) return;
 
     m_held = true;
-    apply(m_hold.pause(m_clock.elapsed()));
+    apply(m_hold.pause(m_holdTime));
     notify();
 }
 
@@ -250,7 +250,7 @@ void ShopController::stop()
         HoldSequence::Motion now = motion();
         if (now == HoldSequence::HoldDone) now = HoldSequence::Running;
 
-        apply(m_hold.stop(now, m_clock.elapsed()));
+        apply(m_hold.stop(now, m_holdTime));
     }
 
     m_timer.start();
@@ -643,7 +643,7 @@ void ShopController::statusLine(const QString &line)
     }
 
     const HoldSequence::Phase before = m_hold.phase();
-    const HoldSequence::Action action = m_hold.status(motion(), m_statusTime);
+    const HoldSequence::Action action = m_hold.status(motion(), m_holdTime);
     apply(action);
 
     if (before != HoldSequence::None && m_hold.phase() == HoldSequence::None
@@ -1168,7 +1168,10 @@ void ShopController::onTimer()
         m_main->m_currentConnection->send("?");
     }
 
-    apply(m_hold.tick(now));
+    // A tick that was late says that Candle was busy, not that nothing came
+    m_holdTime += qMin<qint64>(now - m_tickTime, 2 * TIMERINTERVAL);
+    m_tickTime = now;
+    apply(m_hold.tick(m_holdTime));
 
     sendRequest();
     // The controller did not even answer the reset

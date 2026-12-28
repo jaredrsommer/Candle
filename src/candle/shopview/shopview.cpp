@@ -185,6 +185,7 @@ void ShopView::setController(ShopController *controller)
 
 void ShopView::takeVisualizer(GLWidget *visualizer)
 {
+    m_visualizer = visualizer;
     m_viewFrame->layout()->addWidget(visualizer);
     visualizer->show();
 }
@@ -483,6 +484,9 @@ void ShopView::setState(const ShopState &state)
     m_open->setEnabled(state.mayOpen);
     m_stop->setEnabled(state.mayStop);
     m_classic->setEnabled(!state.loading);
+
+    // The end of a stop does not wait for the picture
+    if (m_visualizer) m_visualizer->setHurried(state.screen == ShopState::Stopping);
 }
 
 void ShopView::showMain(const ShopState &state)

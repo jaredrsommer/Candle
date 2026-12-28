@@ -10,6 +10,7 @@ import functools
 import os
 import re
 import shutil
+import signal
 import tempfile
 import time
 import unittest
@@ -193,6 +194,26 @@ class Stop(ShopTest):
 
         self.assertNewJobRuns(candle, also=("G0 Z7",))
         candle.wait(lambda: abs(self.wpos(candle)[2] - 7) < 0.001, what="the end command")
+
+    def test_while_candle_is_busy(self):
+        """Drawing may take seconds. Meanwhile Candle reads no report, which does not mean
+        that the machine sent none."""
+        candle = self.candle(speed=SLOW)
+        for _ in range(3):
+            candle.shop("start")
+            self.cutting(candle)
+            since = len(self.marks(candle))
+            candle.sim({"speed": 0})            # it brakes only when Candle is busy
+            candle.shop("stop")
+            candle.wait(lambda: HOLD in self.bytes(candle)[since:], what="the hold")
+            candle._candle.send_signal(signal.SIGSTOP)
+            try:
+                candle.sim({"speed": SLOW})
+                time.sleep(3)
+            finally:
+                candle._candle.send_signal(signal.SIGCONT)
+            self.assertStoppedCleanly(candle, since)
+            candle.wait(lambda: "start" in candle.shop_state()["may"], what="start")
 
     def test_before_the_file_is_sent_completely(self):
         lines = ["G21 G90", "G0 Z5", "M3 S1001 (on)", "G1 Z-1 F600"]

@@ -197,6 +197,7 @@ private:
     frmMain *m_main;
     HoldSequence m_hold;
     QElapsedTimer m_clock;
+    qint64 m_holdTime = 0, m_tickTime = 0;     // of m_hold: without the time Candle was busy
     QTimer m_timer;
     bool m_active = false;
 

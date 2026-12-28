@@ -16,6 +16,8 @@ candle_unit_test(tst_machinelimits
     ${CMAKE_SOURCE_DIR}/src/candle/shopview/machinelimits.cpp)
 target_link_libraries(tst_machinelimits PRIVATE Qt5::Gui)
 
+candle_unit_test(tst_framepacer)
+
 candle_unit_test(tst_shopbuttons
     ${CMAKE_SOURCE_DIR}/src/candle/shopview/shopbuttons.cpp
     ${CMAKE_SOURCE_DIR}/src/candle/shopview/shopbuttons.h)

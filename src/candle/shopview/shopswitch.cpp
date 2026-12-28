@@ -248,6 +248,7 @@ void frmMain::applyShopLook()
     updateColors();
 
     ui->glwVisualizer->setFps(qMin(VIEWFPS, m_settings->fps()));
+    ui->glwVisualizer->setPaced(true);
     ui->glwVisualizer->setColorBackground(QColor(VIEWBACKGROUND));
     ui->glwVisualizer->setInfoVisible(false);
     ui->glwVisualizer->setStyleSheet(QString());
@@ -276,6 +277,8 @@ void frmMain::restoreClassicLook()
     updateColors();
 
     ui->glwVisualizer->setFps(m_settings->fps());
+    ui->glwVisualizer->setPaced(false);
+    ui->glwVisualizer->setHurried(false);
     ui->glwVisualizer->setColorBackground(m_settings->colors("VisualizerBackground"));
     ui->glwVisualizer->setInfoVisible(true);
     ui->glwVisualizer->setStyleSheet(m_classicVisualizerStyle);

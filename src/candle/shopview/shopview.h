@@ -81,6 +81,7 @@ private:
     QList<QPushButton*> m_jog;
     QButtonGroup *m_steps, *m_speeds;
 
+    GLWidget *m_visualizer = nullptr;
     QWidget *m_viewFrame, *m_consoleFrame;
     QLabel *m_feed, *m_spindle;
     QPushButton *m_feedMinus, *m_feedPlus, *m_spindleMinus, *m_spindlePlus;

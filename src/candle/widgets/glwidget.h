@@ -6,10 +6,12 @@
 
 #include <QOpenGLWidget>
 #include <QOpenGLFunctions>
+#include <QElapsedTimer>
 #include <QTimer>
 #include <QTime>
 #include "../drawers/shaderdrawable.h"
 #include "overlay.h"
+#include "framepacer.h"
 
 class GLWidget : public QOpenGLWidget, protected QOpenGLFunctions
 {
@@ -41,6 +43,11 @@ public:
 
     int fps();
     void setFps(int fps);
+
+    // Paced: no more frames than that, and after a slow one a rest for the event loop.
+    // Hurried: no slow ones at all
+    void setPaced(bool paced);
+    void setHurried(bool hurried);
 
     QString parserStatus() const;
     void setParserStatus(const QString &parserStatus);
@@ -166,6 +173,10 @@ private:
 
     bool m_updating;
     bool m_infoVisible = true;
+
+    bool m_paced = false;
+    FramePacer m_pacer;
+    QElapsedTimer m_clock;
 
 protected:
     void initializeGL() override;

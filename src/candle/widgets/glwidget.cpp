@@ -46,6 +46,9 @@ GLWidget::GLWidget(QWidget *parent) : QOpenGLWidget(parent), m_shaderProgram(0)
 
     m_overlay = new Overlay(this);
 
+    m_clock.start();
+    connect(this, &QOpenGLWidget::frameSwapped, this, [=] { m_pacer.end(m_clock.elapsed()); });
+
     QTimer::singleShot(1000, this, &GLWidget::onFramesTimer);
 }
 
@@ -364,6 +367,18 @@ void GLWidget::setFps(int fps)
     setUpdatesEnabled(m_updatesEnabled);
 }
 
+void GLWidget::setPaced(bool paced)
+{
+    m_paced = paced;
+    // Starts the classic view's own way of drawing again: see paintGL()
+    update();
+}
+
+void GLWidget::setHurried(bool hurried)
+{
+    m_pacer.setHurried(hurried);
+}
+
 QTime GLWidget::estimatedTime() const
 {
     return m_estimatedTime;
@@ -511,6 +526,8 @@ void GLWidget::updateView()
 
 void GLWidget::paintGL()
 {
+    m_pacer.begin(m_clock.elapsed());
+
     if (m_animateView) viewAnimation();
 
     // Segment counter
@@ -573,7 +590,8 @@ void GLWidget::paintGL()
 
     // Draw 2D
     m_vertices = vertices;
-    m_overlay->update();
+    // It is transparent, so this draws the next frame at once, whatever the timer says
+    if (!m_paced) m_overlay->update();
 
     m_frames++;
 }
@@ -708,7 +726,9 @@ bool GLWidget::event(QEvent *event)
 void GLWidget::timerEvent(QTimerEvent *te)
 {
     if (te->timerId() == m_timerPaint.timerId()) {
+        if (m_paced && !m_pacer.isDue(m_clock.elapsed())) return;
         update();
+        if (m_paced) m_overlay->update();
     } else {
         QOpenGLWidget::timerEvent(te);
     }
