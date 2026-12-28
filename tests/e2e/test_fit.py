@@ -292,6 +292,9 @@ class NotChecked(FitTest):
         self.fits(candle, FITS)
         candle.load(self.job(*START, "(a (b) G0 X900", *END))
         self.assertNotChecked(candle, "comment in line 5")
+        # Text is left of this one. What a controller does with that is not guessed
+        candle.load(self.job("( zero: X0 Y0 = centre (between), Z0 = top )", *START, "G1 X30 F500", *END))
+        self.assertNotChecked(candle, "comment in line 1")
 
     def test_places_of_the_machine(self):
         candle = self.ready_view()

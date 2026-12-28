@@ -38,7 +38,7 @@ public:
     void startLine(const QString &line, const QStringList &words);
     // Before the parser handles the line. It is at place, in the units of the program, and
     // command is the number of its next point
-    void addLine(const QStringList &words, const QVector3D &place, int command);
+    void addLine(const QVector3D &place, int command);
     // The parser made no point of the last line
     void withoutPoint(int command);
 
@@ -49,7 +49,8 @@ public:
     const QVector<Target> &targets() const { return m_targets; }
     int moves() const { return m_moves; }               // lines that need a point
 
-    // The first word that makes the rest impossible to judge, "(" for a comment, and where
+    // The first word that makes the rest impossible to judge, "(" for a comment and a null
+    // character for one that cannot be shown, and where
     QString unclear() const { return m_unclear; }
     int unclearLine() const { return m_unclearLine; }
     int assumptions() const { return m_assumptions; }
@@ -66,8 +67,8 @@ private:
     void setUnclear(const QString &word);
 
     int m_line = 0;                 // from 1
-    QStringList m_words;            // of this line, if the parser gets others
-    bool m_refused = false;         // the controller does nothing in this line, the parser may
+    QStringList m_words;            // of this line, as the controller reads it
+    bool m_refused = false;         // the controller has nothing to do in this line, the parser may
     int m_unknown = AllAxes;
     int m_marks = 0;
     int m_moves = 0;

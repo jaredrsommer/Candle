@@ -33,77 +33,62 @@ int axisOf(char letter)
     return letter == 'X' ? FitNotes::X : letter == 'Y' ? FitNotes::Y : letter == 'Z' ? FitNotes::Z : 0;
 }
 
-// Whether a line without comments holds only what words are made of, and begins with one.
-// The parser passes over anything else
-bool isPlain(const QString &line)
+// The first character that the controller takes out of the stream at any place, also in a
+// comment, or that ends the line early. Candle sends those from 0x80 up as such bytes, or
+// as a question mark. 0 if there is none
+QChar controlIn(const QString &line)
 {
-    bool first = true, number = false;
-    for (const QChar c : line) {
-        if (c.isSpace() || c == '/') continue;
-        const char letter = c.toUpper().toLatin1();
-        const bool isLetter = letter >= 'A' && letter <= 'Z', isDigit = letter >= '0' && letter <= '9';
-        if (!isLetter && !isDigit && (letter == 0 || !strchr("+-.", letter))) return false;
-        if (first && !(number && isDigit)) {
-            if (!isLetter) return false;
-            first = letter == 'N' && !number;
-            number = true;
-        }
+    int length = line.length();
+    while (length > 0 && (line[length - 1] == '\r' || line[length - 1] == '\n')) length--;
+    for (int i = 0; i < length; i++) {
+        const ushort c = line[i].unicode();
+        if ((c < 0x20 && c != '\t') || c >= 0x7f || c == '?' || c == '!' || c == '~')
+            return c ? line[i] : QChar(1);
     }
-    return true;
+    return QChar(0);
 }
 
-// As the controllers read it: a comment ends at the first closing bracket
+// As Grbl reads it, without spaces: a comment ends at the first closing bracket
 QString withoutComments(const QString &line)
 {
-    if (!line.contains('(')) return line.section(';', 0, 0);
-
     QString rest;
+    rest.reserve(line.length());
     bool comment = false;
     for (const QChar c : line) {
         if (comment) comment = c != ')';
         else if (c == '(') comment = true;
         else if (c == ';') break;
-        else rest += c;
+        else if (!c.isSpace()) rest += c;
     }
     return rest;
 }
 
-// What a controller makes of a line without its comments
-struct Reading
+// Whether that is nothing but words, from its start to its end. Only what is understood
+// here is judged: there is no guessing about what a controller does with anything else, as
+// one refuses what another one runs. Nothing, or brackets that close nothing, are no words
+bool readWords(const QString &rest, QVector<QStringRef> *words)
 {
-    // Nothing: no controller does anything in the line, and none goes on in another way.
-    // Unsure: a system command, or a line that one refuses and another one runs
-    enum Kind { Words, Nothing, Unsure } kind;
-    QStringList words;
-};
+    static const char LETTERS[] = "FGIJKLMNPRSTXYZ";
 
-// They all read a line from its start, and refuse all of it at the first thing that is no
-// word. But FluidNC drops a bracket that closes nothing, and grblHAL knows expressions. So
-// a line is nothing only if it is no word that it begins with
-Reading readingOf(const QString &rest)
-{
-    static const QRegularExpression ignored("[\\s/)]");
-    static const QRegularExpression system("^(N\\d+)?[$\\[{#%]");
-    static const QRegularExpression word("\\G([A-Z][-+]?(?:\\d+\\.?\\d*|\\.\\d+))");
+    const int length = rest.length();
+    const auto isDigit = [&](int i) { return i < length && rest[i] >= '0' && rest[i] <= '9'; };
+    int i = 0;
+    while (i < length && rest[i] == ')') i++;
+    if (i == length) return true;
 
-    const QString line = QString(rest).remove(ignored).toUpper();
-    if (line.contains(system)) return { Reading::Unsure, {} };
-
-    QStringList words;
-    int read = 0;
-    QRegularExpressionMatchIterator matches = word.globalMatch(line);
-    while (matches.hasNext()) {
-        words << matches.next().captured(1);
-        read += words.last().length();
+    for (i = 0; i < length;) {
+        const int start = i;
+        const char letter = rest[i++].toUpper().toLatin1();
+        if (!letter || !strchr(LETTERS, letter)) return false;
+        if (i < length && (rest[i] == '-' || rest[i] == '+')) i++;
+        int digits = 0;
+        for (; isDigit(i); i++) digits++;
+        if (i < length && rest[i] == '.') i++;
+        for (; isDigit(i); i++) digits++;
+        if (!digits) return false;
+        words->append(rest.midRef(start, i - start));
     }
-    const bool whole = read == line.length();
-    if (whole && !rest.contains(')')) return { Reading::Words, words };
-
-    // Whether these are run is up to the controller
-    static const QRegularExpression harmless("^([FNST].*|M0*[345789])$");
-    foreach (const QString &w, words) if (!w.contains(harmless)) return { Reading::Unsure, {} };
-    if (!whole && line.mid(read).contains(QRegularExpression("^[A-Z]?[#\\[<]"))) return { Reading::Unsure, {} };
-    return { Reading::Nothing, {} };
+    return true;
 }
 
 // Those by which the parser would move, or go on in another way
@@ -112,7 +97,7 @@ QStringList placing(const QStringList &words)
     QStringList list;
     foreach (const QString &word, words) {
         const char letter = word.isEmpty() ? 0 : word.at(0).toUpper().toLatin1();
-        if (letter && strchr("GXYZIJKR", letter)) list << letter + QString::number(word.mid(1).toDouble());
+        if (letter && strchr("GXYZIJKR", letter)) list << letter + QString::number(word.mid(1).toDouble(), 'g', 12);
     }
     return list;
 }
@@ -131,22 +116,33 @@ void FitNotes::startLine(const QString &line, const QStringList &words)
     m_line++;
     m_refused = false;
     m_words.clear();
-    const QString rest = withoutComments(line);
-    if (!line.contains('(') && isPlain(rest)) return;       // then both read the same
+    const QChar control = controlIn(line);
+    if (control != QChar(0)) setUnclear(control.isPrint() ? QString(control) : QString(QChar(0)));
 
-    const Reading reading = readingOf(rest);
-    const QStringList seen = placing(words);
-    if (reading.kind == Reading::Unsure) {
-        const QString text = rest.simplified().remove(' ');
-        const bool system = !text.isEmpty() && QString("$[{#%").contains(text[0]);
-        setUnclear(!system && (line.contains('(') || line.contains(')')) ? "(" : text);
-    } else if (reading.kind == Reading::Words) {
-        // If the parser places it the same, the others are only parts of a comment
-        if (placing(reading.words) != seen) setUnclear("(");
-        m_words = reading.words;
+    const QString rest = withoutComments(line);
+    QVector<QStringRef> read;
+    const bool isRead = readWords(rest, &read);
+
+    // Nearly always the parser has the same words
+    bool same = isRead && !read.isEmpty() && read.count() == words.count();
+    for (int i = 0; same && i < read.count(); i++) same = read[i] == words[i] && read[i].at(0).isUpper();
+    if (same) {
+        m_words = words;
         return;
     }
 
+    if (isRead) foreach (const QStringRef &word, read) m_words << word.toString().toUpper();
+    const QStringList seen = placing(words);
+    if (!isRead) {
+        const bool system = QString("$[{#%").contains(rest[0]);
+        setUnclear(!system && (line.contains('(') || line.contains(')')) ? "(" : rest);
+    } else if (!m_words.isEmpty()) {
+        // The parser takes some comments for words
+        if (placing(m_words) != seen) setUnclear(line.contains('(') ? "(" : rest);
+        return;
+    }
+
+    // Nothing moves, but the parser may
     m_refused = true;
     foreach (const QString &word, seen) {
         if (axisOf(word.at(0).toLatin1())) m_unknown |= axisOf(word.at(0).toLatin1());
@@ -155,12 +151,12 @@ void FitNotes::startLine(const QString &line, const QStringList &words)
     }
 }
 
-void FitNotes::addLine(const QStringList &args, const QVector3D &place, int command)
+void FitNotes::addLine(const QVector3D &place, int command)
 {
     m_marks = NoMove;
     if (m_refused) return;
-    const QStringList words = m_words.isEmpty() ? args : m_words;
 
+    int letters = 0, kinds = 0;
     int given = 0;                          // axes
     double values[3] = { 0, 0, 0 };
     bool moved = false, machine = false, reference = false;
@@ -168,20 +164,23 @@ void FitNotes::addLine(const QStringList &args, const QVector3D &place, int comm
     double centres[3] = { 0, 0, 0 };
     bool dwell = false;
     int motion = m_motion;
-    QString firstAxis, radius, unused, machineWord, toolChange;
+    QString firstAxis, radius, arcWord, unused, machineWord, toolChange;
 
-    foreach (const QString &word, words) {
-        const char letter = word.isEmpty() ? 0 : word.at(0).toUpper().toLatin1();
-        bool ok;
-        const double value = word.mid(1).toDouble(&ok);
-        // Not a line of G-code: a setting, a variable, a jog
-        if (letter < 'A' || letter > 'Z' || !ok) {
+    foreach (const QString &word, m_words) {
+        const char letter = word.at(0).toLatin1();
+        const double value = word.mid(1).toDouble();
+        // Only G and M may be there more than once
+        if (letter != 'G' && letter != 'M') {
+            if (letters & 1 << (letter - 'A')) setUnclear(word);
+            letters |= 1 << (letter - 'A');
+        }
+        if (value < 0 && strchr("FGLMNPST", letter)) setUnclear(word);
+        if ((letter == 'G' || letter == 'M') && (value > 999 || qAbs(value * 10 - qRound(value * 10)) > 1e-6)) {
             setUnclear(word);
             return;
         }
 
         if (const int axis = axisOf(letter)) {
-            if (given & axis) setUnclear(word);
             given |= axis;
             values[letter - 'X'] = value;
             if (firstAxis.isEmpty()) firstAxis = word;
@@ -191,16 +190,21 @@ void FitNotes::addLine(const QStringList &args, const QVector3D &place, int comm
             centres[letter - 'I'] = value;
         }
         if (letter == 'R') radius = word;
+        if (strchr("IJKR", letter)) arcWord = word;
         if (letter == 'P' || letter == 'L') unused = word;
 
         if (letter == 'M') {
-            const int code = qRound(value);
-            if (code == 6) {
+            switch (qRound(value * 10)) {
+            case 0: case 10: case 30: case 40: case 50: case 70: case 80: case 90:
+                break;
+            case 20: case 300:
+                m_ended = true;
+                break;
+            case 60:
                 m_changesTool = true;
                 toolChange = word;
-            } else if (code == 2 || code == 30) {
-                m_ended = true;
-            } else if (code == 98 || code == 99) {
+                break;
+            default:                        // a macro, or it waits for something
                 setUnclear(word);
             }
         }
@@ -208,6 +212,11 @@ void FitNotes::addLine(const QStringList &args, const QVector3D &place, int comm
 
         const int code = qRound(value * 10);
         if (!isKnown(code)) setUnclear(word);
+        // Two of a kind
+        const int kind = code >= 170 && code <= 190 ? 1 : code == 200 || code == 210 ? 2
+            : code == 900 || code == 910 ? 4 : code >= 540 && code <= 590 ? 8 : 0;
+        if (kinds & kind) setUnclear(word);
+        kinds |= kind;
         // The parser goes by the order of the words, the controller does not
         const bool mode = (code >= 170 && code <= 210) || code == 900 || code == 910;
         if (moved && mode) setUnclear(word);
@@ -260,6 +269,10 @@ void FitNotes::addLine(const QStringList &args, const QVector3D &place, int comm
     m_motion = motion;
 
     const bool arc = !machine && motion >= 20 && (given || centre || !radius.isEmpty());
+    // Words that nothing in the line is for
+    if (!arc && !arcWord.isEmpty()) setUnclear(arcWord);
+    if (!unused.isEmpty() && (!dwell || unused[0] != 'P')) setUnclear(unused);
+
     if (given || arc) {
         if (dwell) setUnclear(firstAxis.isEmpty() ? "G4" : firstAxis);
         if (m_ended) setUnclear("M30");
@@ -322,10 +335,7 @@ void FitNotes::addLine(const QStringList &args, const QVector3D &place, int comm
                 const double error = qAbs(after - before);
                 if (error > 0.005 && (error > 0.5 || error > 0.001 * before)) setUnclear(word);
             }
-        } else if (centre || !radius.isEmpty()) {
-            setUnclear(firstAxis);
         }
-        if (!unused.isEmpty()) setUnclear(unused);
         if (!m_absolute && given & m_unknown) setUnclear("G91");
         m_marks = FromUnknown * m_unknown | (arc && !radius.isEmpty() ? ByRadius : 0);
         if (m_absolute) m_unknown &= ~given;
@@ -348,12 +358,12 @@ bool FitNotes::isHarmless(const QString &line, const QString &system)
     if (line.contains(QRegularExpression("[$\\[{#%]"))) return false;
 
     const QString rest = withoutComments(line);
-    const Reading reading = readingOf(rest);
-    if (reading.kind != Reading::Words) return reading.kind == Reading::Nothing;
+    QVector<QStringRef> words;
+    if (controlIn(line) != QChar(0) || !readWords(rest, &words)) return false;
 
-    foreach (const QByteArray &arg, GcodePreprocessorUtils::splitCommand(rest)) {
-        const QString word = QString(arg).toUpper();
-        if (word == system || word == "") continue;
+    foreach (const QStringRef &ref, words) {
+        const QString word = ref.toString().toUpper();
+        if (word == system) continue;
         if (!word.contains(harmless)) return false;
         const int code = word.mid(1).toInt();
         if (word.startsWith('M') && (code == 2 || code == 30 || code == 98 || code == 99)) return false;

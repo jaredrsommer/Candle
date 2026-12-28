@@ -246,7 +246,7 @@ PointSegment *GcodeParser::processCommand(const QStringList &args)
     PointSegment *ps = NULL;
 
     const int command = m_commandNumber;
-    m_notes.addLine(args, m_currentPoint, command);
+    m_notes.addLine(m_currentPoint, command);
 
     // Handle F code
     double speed = GcodePreprocessorUtils::parseCoord(args, 'F');

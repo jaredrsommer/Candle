@@ -50,6 +50,9 @@ QList<int> reds(GcodeViewParse &view)
 
 }
 
+// Of the reader in linesChangedAtRandom()
+enum Reader { NotRead, NotFollowed, Followed };
+
 class TestMachineLimits : public QObject
 {
     Q_OBJECT
@@ -506,16 +509,17 @@ private slots:
         QTest::newRow("plain") << "(cavity)" << "";
         // A comment ends at the first bracket. What is left is refused as a whole, and moves nothing
         QTest::newRow("in brackets") << "(cavity (with bosses))" << "";
-        QTest::newRow("with words for the parser") << "( zero: X0 Y0 = centre (between), Z0 = top (never cut) )" << "";
+        QTest::newRow("with words for the parser") << "( zero: X0 Y0 (between the pieces) )" << "";
         QTest::newRow("with a mode") << "(rel (G91))" << "";
         QTest::newRow("after a word") << "G0 X30 (to the side)" << "";
         QTest::newRow("to the end of the line") << "G0 X30 ; (G91 (G20" << "";
         QTest::newRow("never closed") << "G0 X30 (no" << "";
         // More than the parser sees, or something else
         QTest::newRow("a word that only the controller sees") << "(a (b) G0 X900" << "(";
-        QTest::newRow("text") << "(a (b) and X900 c)" << "";
-        QTest::newRow("text after a comma") << "(a (b), Z0 = top)" << "";
-        QTest::newRow("on for the controller only") << "(a (b) M8)" << "";
+        QTest::newRow("text") << "(a (b) and c)" << "(";
+        QTest::newRow("text after a comma") << "( zero: X0 Y0 = centre (between), Z0 = top (never cut) )" << "(";
+        QTest::newRow("on for the controller only") << "(a (b) M8)" << "(";
+        QTest::newRow("only text") << "to the side" << "totheside";
         // Grbl refuses these, and FluidNC drops the bracket and moves
         QTest::newRow("a word that is taken for a comment") << "(a) X900 )" << "(";
         QTest::newRow("a place and a bracket") << "X900 )" << "(";
@@ -557,6 +561,114 @@ private slots:
         QVERIFY(!p.notes().unclear().isEmpty());
         QCOMPARE(p.notes().unclearLine(), 3);
         QVERIFY(!FitNotes::isHarmless(line, "G54"));
+    }
+
+    // Reads a line strictly, and follows it from place if this test knows all of its words
+    static Reader follow(const QString &line, double place[3], double low[3], double high[3], bool &absolute, double &unit)
+    {
+        static const QRegularExpression bad("[^\\t -~]|[?!~]");
+        static const QRegularExpression comment("\\([^)]*(\\)|$)");
+        static const QRegularExpression strict("^([A-Z][-+]?(\\d+(\\.\\d*)?|\\.\\d+))*$");
+        static const QRegularExpression word("([A-Z])([^A-Z]+)");
+
+        if (line.contains(bad)) return NotRead;
+        // A ';' in a comment is a part of it, so those go first
+        QString rest;
+        for (int i = 0; i < line.length();) {
+            const QRegularExpressionMatch m = comment.match(line, i, QRegularExpression::NormalMatch,
+                QRegularExpression::AnchoredMatchOption);
+            if (m.hasMatch()) i = m.capturedEnd();
+            else if (line[i] == ';') break;
+            else rest += line[i++];
+        }
+        rest = rest.remove(QRegularExpression("[ \\t]")).toUpper();
+        if (QString(rest).remove(')').isEmpty()) return Followed;
+        if (!rest.contains(strict)) return NotRead;
+
+        double to[3];
+        bool given[3] = { false, false, false }, machine = false;
+        QRegularExpressionMatchIterator words = word.globalMatch(rest);
+        while (words.hasNext()) {
+            const QRegularExpressionMatch m = words.next();
+            const char letter = m.captured(1).at(0).toLatin1();
+            const double value = m.captured(2).toDouble();
+            if (letter >= 'X') {
+                to[letter - 'X'] = value;
+                given[letter - 'X'] = true;
+            } else if (letter == 'G') {
+                if (value == 90 || value == 91) absolute = value == 90;
+                else if (value == 20 || value == 21) unit = value == 20 ? 25.4 : 1;
+                else if (value == 53) machine = true;
+                else if (value != 0 && value != 1 && value != 17 && value != 54 && value != 94 && value != 40
+                    && value != 49 && value != 80 && value != 4 && value != 18 && value != 19 && value != 61) return NotFollowed;
+            } else if (!strchr("FNST", letter) && !(letter == 'M' && value < 10) && letter != 'P') {
+                return NotFollowed;
+            }
+        }
+        for (int i = 0; i < 3; i++) {
+            if (!given[i]) continue;
+            place[i] = (absolute || machine ? 0 : place[i]) + to[i] * unit - (machine ? OFFSET[i] : 0);
+            low[i] = qMin(low[i], place[i]);
+            high[i] = qMax(high[i], place[i]);
+        }
+        return Followed;
+    }
+
+    void linesChangedAtRandom()
+    {
+        // Either a line is read as another, strict reader does it, or it stops the check
+        const QStringList good = { "G0 X40 Y60", "G1 X12.5 Y80 F500", "X100 Y-5.25", "G91", "G90", "Z-3", "G0 Z5",
+            "N10 G1 X20 (to the side)", "M3 S1000", "G21", "G1 X60 ; X900", "(cavity (with bosses))", "G53 G0 Z0",
+            "G90 G1 X-3 Y+4 Z.5", "T1", "G4 P1", "(a) Y30 (b)" };
+        const QString characters = "XYZGMFSNRIJKPABE0123456789012345.-+ ()();/[]#<>=,:*%$?!~\t\r\x18\x7f" + QString("\u00e9\u20ac\u0085");
+        QRandomGenerator random(20271229);
+        int followed = 0, stopped = 0, moved = 0;
+        for (int i = 0; i < 60000; i++) {
+            double place[3] = { 30, 80, 5 }, low[3] = { 30, 80, 5 }, high[3] = { 30, 80, 5 }, unit = 1;
+            bool absolute = true;
+            Reader reader = Followed;
+            QString program = "G21 G90 G54\nG0 X30 Y80 Z5\n";
+            QStringList changed;
+            for (int l = 0; l < 3; l++) {
+                QString line = good[random.bounded(good.count())];
+                for (int n = random.bounded(3); n > 0; n--) {
+                    const int at = random.bounded(line.length() + 1);
+                    const QChar c = characters[random.bounded(characters.length())];
+                    const int what = random.bounded(3);
+                    if (what == 0) line.insert(at, c);
+                    else if (what == 1) line.remove(at, 1);
+                    else line.replace(at, 1, c);
+                }
+                changed << line;
+                reader = qMin(reader, follow(line.trimmed(), place, low, high, absolute, unit));
+            }
+            GcodeParser gp;
+            foreach (const QString &line, program.split('\n') + changed) gp.addCommand(line.trimmed());
+            GcodeViewParse p;
+            p.updateFromParser(&gp, 5, true);
+            const FitResult f = check(p);
+            const QString shown = QString(changed.join(" | ")).replace('\r', "\\r");
+            const bool stops = !p.notes().unclear().isEmpty() || !p.isComplete() || f.unplaced;
+            if (stops) {
+                stopped++;
+                continue;
+            }
+            QVERIFY2(reader != NotRead, qPrintable(shown));
+            if (reader == NotFollowed) continue;
+            followed++;
+            moved += low[0] != high[0];
+            const MachineLimits l = table();
+            double over = 0, spare = 1e9;
+            for (int axis = 0; axis < 3; axis++) {
+                const double up = l.max()[axis] - high[axis] - OFFSET[axis], down = low[axis] + OFFSET[axis] - l.min()[axis];
+                over = qMax(over, -qMin(up, down));
+                if (axis < 2) spare = qMin(spare, qMin(up, down));
+            }
+            if (qAbs(over) < 0.02 && over != 0) continue;
+            QVERIFY2(f.checked && f.fits == (over == 0), qPrintable(shown));
+            QVERIFY2(qAbs(f.amount - (over > 0 ? over : spare)) < 0.02, qPrintable(shown));
+        }
+        QVERIFY(followed > 5000 && stopped > 20000 && moved > 2500);
     }
 
     void aCommentThatOnlyTheParserFollows()
@@ -620,15 +732,35 @@ private slots:
         QTest::newRow("a radius in another plane") << begin + "G18 G2 X20 Z5 R20 F100\n" << "R20";
         QTest::newRow("an axis twice") << begin + "X5 X900\n" << "X900";
         QTest::newRow("a move with a tool change") << begin + "M6 T1 X900\n" << "M6";
-        QTest::newRow("an arc to a place of the machine") << begin + "G17\nG53 G2 X20 Y10 I5 F100\n" << "G53";
+        QTest::newRow("an arc to a place of the machine") << begin + "G17\nG53 G2 X20 Y10 I5 F100\n" << "I5";
         // Refused, so that the next lines start from another place
         QTest::newRow("an arc with two radii") << begin + "G17\nG2 X20 Y10 I6 J0 F100\n" << "G2";
         QTest::newRow("an arc in the other plane") << begin + "G17\nG2 X20 Y10 K5 F100\n" << "G2";
         QTest::newRow("an arc that only sinks") << begin + "G17 G91\nG3 Z2 I5 F100\n" << "G3";
-        QTest::newRow("a line with a centre") << begin + "G1 X20 I5 F100\n" << "X20";
+        QTest::newRow("a line with a centre") << begin + "G1 X20 I5 F100\n" << "I5";
         QTest::newRow("a line with a word too many") << begin + "G1 X20 P5 F100\n" << "P5";
         QTest::newRow("a character that is none") << begin + "G0 X20, Y5\n" << "G0X20,Y5";
-        QTest::newRow("a letter without a number") << begin + "G0 X20 Y\n" << "Y";
+        QTest::newRow("an expression") << begin + "XABS[-900]\n" << "XABS[-900]";
+        QTest::newRow("an expression after a word") << begin + "S100 XABS[-900]\n" << "S100XABS[-900]";
+        QTest::newRow("an expression with a sign") << begin + "X-[900]\n" << "X-[900]";
+        QTest::newRow("a status request") << begin + "?G0 X900\n" << "?";
+        QTest::newRow("a start") << begin + "~G1 X900\n" << "~";
+        QTest::newRow("a hold") << begin + "M5 !\n" << "!";
+        QTest::newRow("a status request in between") << begin + "F500 ?X900\n" << "?";
+        QTest::newRow("a request in a comment") << begin + "M5 (on?)\n" << "?";
+        QTest::newRow("a letter that is sent as a byte") << begin + QString("M5 (caf\u00e9)\n") << QString("\u00e9");
+        QTest::newRow("a jog cancel") << begin + "M5" + QChar(0x85) + "\n" << QString(QChar(0));
+        QTest::newRow("a reset") << begin + "M5" + QChar(0x18) + "\n" << QString(QChar(0));
+        QTest::newRow("a line ending in the line") << begin + "M5\rX900\n" << QString(QChar(0));
+        QTest::newRow("tabs and a line ending") << begin + "G0\tX20\t\r\n" << "";
+        QTest::newRow("a space in a number") << begin + "G0 X1 0\n" << "G0X10";
+        QTest::newRow("a block that may be skipped") << begin + "/G0 X20\n" << "/G0X20";
+        QTest::newRow("a letter that Grbl does not know") << begin + "G0 X20 A5\n" << "G0X20A5";
+        QTest::newRow("a feed twice") << begin + "G1 X20 F5 F6\n" << "F6";
+        QTest::newRow("two units") << begin + "G20 G21 X20\n" << "G21";
+        QTest::newRow("a code with two decimals") << begin + "G0.04 X20\n" << "G0.04";
+        QTest::newRow("a macro") << begin + "M100\n" << "M100";
+        QTest::newRow("a letter without a number") << begin + "G0 X20 Y\n" << "G0X20Y";
         QTest::newRow("after the end, by the machine") << begin + "M30\nG53 G0 X5\n" << "M30";
         QTest::newRow("an arc without a centre") << begin + "G2 X20 Y10 F100\n" << "G2";
         QTest::newRow("after the end") << begin + "M30\nG0 X5\n" << "M30";
@@ -671,10 +803,10 @@ private slots:
 
     void harmlessCommands()
     {
-        for (const char *line : { "", "M3 S1000", "G21 G90 G17", "g54", "G4 P2", "M8 (G92 X0)", "M5 ;G0 X5", "M8 (on (now))", "(a (b))" })
+        for (const char *line : { "", "M3 S1000", "G21 G90 G17", "g54", "G4 P2", "M8 (G92 X0)", "M5 ;G0 X5", "(a (b))" })
             QVERIFY2(FitNotes::isHarmless(line, "G54"), line);
         for (const char *line : { "G92 X0", "G55", "G0 X5", "G91", "G20", "$H", "G10 L20 P1 X0", "Z5", "M30",
-                "%x = 5", "[x]", "G43.1 Z5", "G49", "G28" })
+                "%x = 5", "[x]", "G43.1 Z5", "G49", "G28", "M8 (on (now))", "M8 ?", "XABS[1]" })
             QVERIFY2(!FitNotes::isHarmless(line, "G54"), line);
     }
 

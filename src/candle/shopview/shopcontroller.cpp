@@ -1338,7 +1338,8 @@ QString ShopController::whyNotChecked() const
     frmSettings *settings = m_main->m_settings;
     // As the lines are numbered in the program table. A word that is none may be long
     const auto inLine = [=](const QString &word, int line) {
-        return tr("Fit not checked: %1 in line %2").arg(word == "(" ? tr("comment") : word.left(LONGESTWORD)).arg(line);
+        return tr("Fit not checked: %1 in line %2").arg(word == "(" ? tr("comment")
+            : word == QString(QChar(0)) ? tr("character") : word.left(LONGESTWORD)).arg(line);
     };
     const auto isHarmless = [=](const QString &commands) {
         foreach (const QString &line, commands.split('\n'))
