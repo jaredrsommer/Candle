@@ -53,6 +53,7 @@ public:
     bool takesCommand(const QString &command);  // a line that is about to be sent
     bool holdsSending() const { return m_hold.holdsSending(); }
     bool stopping() const { return m_hold.phase() == HoldSequence::Stopping; }
+    void statusAsked();                         // "?" was sent
     // The refused line is not done with before that. If it is an M6, the tool change follows
     bool isAskingAboutError() const;
     bool waitsForIdle() const;                  // the last line does not end the job yet
@@ -239,6 +240,8 @@ private:
     void released();
     bool isJustReleased() const;
     int waitingLine() const;
+    void announce();
+    bool isAnnounced() const;
     QString waitingComment(int line) const;
     bool isChangingTool() const;
     ShopState::Panel panel() const;
@@ -280,6 +283,8 @@ private:
     QString m_errors;
     qint64 m_errorTime = 0;                     // when the hold for them was sent
     qint64 m_releaseTime = -1;                  // when "~" was sent last
+    int m_announced = 0;                        // the line of the M0 that the panel names
+    qint64 m_announceTime = 0;
     bool m_mayHoldAgain = false;                // a hold was sent since then, maybe before an M0
     bool m_lineRefused = false;                 // in this job: it goes on without that line
     QString m_messageTitle, m_messageText;
@@ -288,6 +293,8 @@ private:
     int m_deviceState = -1;
     qint64 m_statusTime = 0;
     qint64 m_queryTime = 0;
+    QList<qint64> m_queries;                    // when each "?" without an answer was sent
+    qint64 m_answeredQuery = -1;                // the one the last report answers
     bool m_justReset = false;                   // no report yet since a reset
     bool m_moveAnswered = false;
     bool m_jogAnswered = false;
@@ -296,6 +303,7 @@ private:
     int m_idleReports = 0;                      // in a row, with nothing answered between
     int m_silentTicks = 0;                      // of the timer, since a report was last due or came
     Spindle m_spindle = SpindleUnknown;         // by what was answered and reported
+    bool m_spindleTurns = false;                // by the last report
     bool m_rawLines = false;                    // sent by a script past the sender
 
     // Offsets that a reset clears

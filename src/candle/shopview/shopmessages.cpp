@@ -10,7 +10,11 @@
 namespace {
 
 const int NOHOLDTIME = 2000;        // without a report of the hold that was sent: there is none
-const int RELEASETIME = 1000;       // a report of a hold may be older than its release
+// After "~" and after an M0 was announced. A second click, or one that was meant for
+// something else, comes sooner
+const int READTIME = 1000;
+const int PASSTIME = 100;           // for Grbl to act on "~": in one pass it reports before that
+const int LOSTTIME = 10000;         // a "?" without an answer for so long gets none
 const int COMMENTLINES = 3;
 const int LONGESTCOMMENT = 220;
 const int LONGESTPIECE = 30;        // of a word that has to be broken
@@ -97,13 +101,23 @@ void ShopController::released()
     m_deviceState = frmMain::DeviceRun;
     m_releaseTime = m_clock.elapsed();
     m_mayHoldAgain = false;
+    m_announced = 0;
 }
 
-// Whether the last report may be from before that. Another release could pass an M0 that is
-// reached meanwhile
+void ShopController::statusAsked()
+{
+    const qint64 now = m_clock.elapsed();
+
+    while (!m_queries.isEmpty() && now - m_queries.first() >= LOSTTIME) m_queries.removeFirst();
+    m_queries << now;
+}
+
+// Whether the last report may be from before that, however late the answers are. What it says
+// of a hold is not true any more, and another release could pass an M0 that is reached meanwhile
 bool ShopController::isJustReleased() const
 {
-    return m_releaseTime >= 0 && m_clock.elapsed() - m_releaseTime < RELEASETIME;
+    return m_releaseTime >= 0 && (m_clock.elapsed() - m_releaseTime < READTIME
+        || m_answeredQuery < m_releaseTime + PASSTIME);
 }
 
 void ShopController::answerToolCommands(bool send)
@@ -166,6 +180,21 @@ int ShopController::waitingLine() const
     return first.tableIndex > -1 && codeOf(first.command).contains(stop) ? first.tableIndex + 1 : 0;
 }
 
+// For every report
+void ShopController::announce()
+{
+    const int line = m_active && panel() == ShopState::WaitingPanel ? waitingLine() : 0;
+
+    if (line != m_announced) m_announceTime = m_clock.elapsed();
+    m_announced = line;
+}
+
+// Whether the panel names the M0 for long enough to be read
+bool ShopController::isAnnounced() const
+{
+    return m_announced == waitingLine() && m_clock.elapsed() - m_announceTime >= READTIME;
+}
+
 // What the program says about its M0: on that line, or else on those directly before it
 QString ShopController::waitingComment(int line) const
 {
@@ -202,7 +231,7 @@ ShopState::Panel ShopController::panel() const
     if (current == ShopState::Alarm) return ShopState::AlarmPanel;
     if (m_questions.current() == ShopQuestions::Error) return ShopState::ErrorPanel;
     if (m_questions.current() == ShopQuestions::ToolCommands) return ShopState::ToolCommandsPanel;
-    if (current == ShopState::Paused && waitingLine()) return ShopState::WaitingPanel;
+    if (current == ShopState::Paused && waitingLine() && !isJustReleased()) return ShopState::WaitingPanel;
     // Also during a jog
     if (isChangingTool() && m_main->m_settings->toolChangePause()) return ShopState::ToolChangePanel;
     return m_messageTitle.isEmpty() ? ShopState::NoPanel : ShopState::MessagePanel;

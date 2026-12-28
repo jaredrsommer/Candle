@@ -2816,6 +2816,7 @@ void frmMain::onTimerStateQuery()
     if (m_currentConnection->isConnected() && m_resetCompleted && m_statusReceived) {
         m_currentConnection->send("?");
         m_statusReceived = false;
+        m_shop->statusAsked();
     }
 
     ui->glwVisualizer->setBufferState(QString(tr("Buffer: %1 / %2 / %3")).arg(bufferLength()).arg(m_commands.length()).arg(m_queue.length()));

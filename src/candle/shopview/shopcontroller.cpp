@@ -441,6 +441,7 @@ void ShopController::resetSent()
     m_hold.clear();
     m_held = false;
     m_settled = false;
+    m_queries.clear();
     m_silentTicks = 0;
     m_resetTime = m_clock.elapsed();
     m_readyTime = m_resetTime;              // at the earliest: isSettled() counts from it
@@ -454,6 +455,7 @@ void ShopController::connectionChanged()
     m_stopped = false;
     m_alarm = 0;
     m_alarmNeedsReset = false;
+    m_queries.clear();
     m_silentTicks = 0;
 
     // The machine may go on with it by itself. It is ended as soon as it can be reached
@@ -659,6 +661,8 @@ void ShopController::statusLine(const QString &line)
     const int stateBefore = m_deviceState;
     m_deviceState = m_main->m_deviceStatuses.key(name.match(line).captured(1), frmMain::DeviceUnknown);
     m_statusTime = m_clock.elapsed();
+    // Answers come in order. Should one get lost, the next ones only seem older than they are
+    if (!m_queries.isEmpty()) m_answeredQuery = m_queries.takeFirst();
     m_silentTicks = 0;
     m_idleReports = m_deviceState == frmMain::DeviceIdle ? m_idleReports + 1 : 0;
     m_justReset = false;
@@ -672,7 +676,8 @@ void ShopController::statusLine(const QString &line)
     readVector(line, "MPos:", m_position);
     if (readVector(line, "WCO:", m_workOffset)) m_offsetKnown = true;
     // A speed of 0 does not say that it is off
-    if (line.contains(spindle) && m_spindle == SpindleOff) m_spindle = SpindleOn;
+    m_spindleTurns = line.contains(spindle);
+    if (m_spindleTurns && m_spindle == SpindleOff) m_spindle = SpindleOn;
 
     switch (m_deviceState) {
     case frmMain::DeviceAlarm:
@@ -701,6 +706,7 @@ void ShopController::statusLine(const QString &line)
         }
     }
 
+    announce();
     findDirections();
     if (isJogOver()) m_jogs = 0;
     continueEndingJog();
@@ -1265,6 +1271,7 @@ void ShopController::onTimer()
             && now - qMax(m_statusTime, m_queryTime) >= QUERYTIME) {
         m_queryTime = now;
         m_main->m_currentConnection->send("?");
+        statusAsked();
     }
 
     // A tick that was late says that Candle was busy, not that nothing came. So it counts
@@ -1550,14 +1557,16 @@ bool ShopController::mayResume() const
     const ShopState::Screen current = screen();
     if (current != ShopState::Paused && current != ShopState::ChangingTool) return false;
     if (m_questions.current() != ShopQuestions::None) return false;
-    if (m_hold.phase() == HoldSequence::Paused) return true;
+
+    const bool paused = m_hold.phase() == HoldSequence::Paused;
 
     // A jog during the tool change: Grbl refuses the program's lines until it is over
-    if (m_main->m_senderState == frmMain::SenderChangingTool
+    if (!paused && m_main->m_senderState == frmMain::SenderChangingTool
             && (isJogUnderWay() || m_jogWaiting || m_goTo != NotGoing)) return false;
-    if (m_main->m_senderState == frmMain::SenderPaused || m_main->m_senderState == frmMain::SenderChangingTool)
+    if (!paused && (m_main->m_senderState == frmMain::SenderPaused || m_main->m_senderState == frmMain::SenderChangingTool))
         return m_main->ui->cmdFilePause->isEnabled();
-    return !isJustReleased() || waitingLine();
+    // From here on it is "~"
+    return !isJustReleased() && (!waitingLine() || isAnnounced());
 }
 
 bool ShopController::mayZero() const
@@ -1755,8 +1764,12 @@ ShopState ShopController::state() const
     s.alarm = m_alarm;
     s.panel = panel();
     s.errors = m_errors;
-    s.waitingLine = waitingLine();
-    if (s.panel == ShopState::WaitingPanel) s.waitingComment = waitingComment(s.waitingLine);
+    if (s.panel == ShopState::WaitingPanel) {
+        s.waitingLine = waitingLine();
+        s.waitingComment = waitingComment(s.waitingLine);
+        s.spindleTurns = m_spindleTurns;
+        s.spindleMayTurn = m_spindle != SpindleOff;
+    }
     s.mayWaitAgain = m_mayHoldAgain;
     s.changingTool = isChangingTool();
     s.messageTitle = m_messageTitle;

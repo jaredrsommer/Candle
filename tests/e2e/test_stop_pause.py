@@ -1528,11 +1528,12 @@ class Pause(ShopTest):
     def paused(self, candle):
         candle.shop("pause")
         self.screen(candle, "Paused")
-        where, count = self.mpos(candle), len(candle.received())
+        where, count, sent = self.mpos(candle), len(candle.received()), len(candle.program_lines())
         time.sleep(1)
         self.assertEqual(candle.sim({"get": "state"})["state"], "Hold:0")
         self.assertPos(self.mpos(candle), where)
-        self.assertEqual(len(candle.received()), count)     # sending stopped too
+        # sending stopped too, but for Candle's own $G
+        self.assertEqual(len(candle.program_lines()), sent, f"received since then: {candle.received()[count:]}")
         return where
 
     def test_mid_cut(self):

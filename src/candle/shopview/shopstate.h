@@ -48,6 +48,8 @@ struct ShopState
     QString errors;             // refused lines, as frmMain lists them
     int waitingLine = 0;        // of the M0
     QString waitingComment;     // what the program says about it
+    bool spindleTurns = false;  // during that
+    bool spindleMayTurn = false;
     bool mayWaitAgain = false;  // something in front of it may be held, too
     bool changingTool = false;  // after an M6 and until resume, also during a jog
     QString messageTitle, messageText;

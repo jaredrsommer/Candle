@@ -94,6 +94,8 @@ bool ShopPanel::setState(const ShopState &state)
         title = tr("The program waits for you at line %1.").arg(state.waitingLine);
         text = tr("Press Resume to go on. Until then the controller takes no jog and no zero.");
         if (state.mayWaitAgain) text += '\n' + tr("If the machine was held on the way here, it finishes that first and waits here again.");
+        if (state.spindleTurns) text.prepend(tr("The spindle is on.") + '\n');
+        else if (state.spindleMayTurn) text.prepend(tr("The spindle may be on.") + '\n');
         if (!state.waitingComment.isEmpty()) text.prepend(state.waitingComment + "\n\n");
         break;
     case ShopState::MessagePanel:

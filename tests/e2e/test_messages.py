@@ -539,6 +539,7 @@ class Waiting(MessageTest):
         candle.sim({"speed": 20})
         candle.click("shopMain")
         self.panel(candle, "Waiting")
+        self.assertMain(candle, "Resume")
         candle.click("shopMain")
         self.finished(candle)
 
@@ -593,11 +594,149 @@ class Waiting(MessageTest):
         self.assertWaits(candle, 4)
         self.assertEqual(self.bytes(candle).count(RESUME), 1)
 
+    def clicks(self, candle, lag, *gaps):
+        """Real clicks on the main button, with every answer late."""
+        x = self.xinput(candle)
+        x.point("shopMain")
+        candle.sim({"lag": lag})
+        time.sleep(max(0.3, 2 * lag))           # until all that comes is late
+        self.assertEnabled(candle, "shopMain", True)
+        for gap in (0, *gaps):
+            time.sleep(gap)
+            x.button(True)
+            x.button(False)
+        time.sleep(0.5)
+        candle.sim({"lag": 0})
+
+    # the delay of the answers, and the time between the clicks
+    DOUBLE = (0, 0.15), (0.05, 0.15), (0.05, 0.3), (0.1, 0.2), (0.1, 0.3), (0.2, 0.25), (0.3, 0.2), (0.3, 0.3)
+
+    def held_before_it(self):
+        """The first Resume finishes a move of a few ms, and the M0 holds again."""
+        candle = self.skipped("G1 X-14 F600", "G5 X1", "M0", "M3 S1002 (on)", "G1 X30 F300", speed=0.1)
+        self.assertWaits(candle, 4)
+        self.assertLess(self.wpos(candle)[0], -14.1)
+        candle.sim({"speed": 10})
+        return candle
+
+    def test_a_double_click_with_a_move_before_it(self):
+        """The first click releases that move. Reports still say that the M0 waits."""
+        for lag, gap in self.DOUBLE:
+            with self.subTest(lag=lag, gap=gap):
+                candle = self.held_before_it()
+                self.clicks(candle, lag, gap)
+                self.assertWaits(candle, 4)
+                self.assertEqual(self.bytes(candle).count(RESUME), 1)
+                self.assertLess(self.wpos(candle)[0], -13.99)
+            self.doCleanups()       # one Candle at a time
+
+    def test_a_double_click_with_another_one_after_it(self):
+        for lag, gap in self.DOUBLE:
+            with self.subTest(lag=lag, gap=gap):
+                candle = self.skipped("G5 X1", "M0 (a)", "M0 (b)", "M3 S1002 (on)", "G1 X30 F300")
+                self.assertWaits(candle, 3)
+                self.clicks(candle, lag, gap)
+                self.assertWaits(candle, 4)
+                self.assertEqual(self.bytes(candle).count(RESUME), 1)
+                candle.sim({"speed": 10})
+                candle.click("shopMain")
+                self.finished(candle)
+            self.doCleanups()       # one Candle at a time
+
+    def test_clicks_while_the_answers_take_long(self):
+        for start in (self.held_before_it,
+                      lambda: self.skipped("G5 X1", "M0", "M0", "M3 S1002 (on)", "G1 X30 F300")):
+            with self.subTest(start):
+                candle = start()
+                self.panel(candle, "Waiting")
+                self.clicks(candle, 1.5, *[0.3] * 7)
+                self.assertWaits(candle, 4)
+                self.assertEqual(self.bytes(candle).count(RESUME), 1)
+                self.assertLess(self.assertStopWorks(candle), 1)
+            self.doCleanups()       # one Candle at a time
+
+    def test_resume_comes_back_after_lost_reports(self):
+        candle = self.start(self.job("G21 G90", "M0", "M0", "M0", "G1 X5 F600"))
+        self.panel(candle, "Waiting")
+        for line in 2, 3, 4:
+            self.assertMain(candle, "Resume", state="Waiting")
+            self.assertIn(f"line {line}", candle.text("shopPanelTitle"))
+            candle.sim({"mute": True})
+            candle.wait(lambda: "resume" not in candle.shop_state()["may"],
+                        what="it to notice")
+            time.sleep(1.5)
+            candle.sim({"mute": False})
+            candle.wait(lambda: "resume" in candle.shop_state()["may"], 5, "Resume")
+            candle.click("shopMain")
+        self.finished(candle)
+
+    def test_it_does_not_say_so_after_the_release(self):
+        candle = self.waiting()
+        self.assertMain(candle, "Resume", state="Waiting")
+        candle.sim({"speed": 1})
+        candle.sim({"lag": 1.2})
+        time.sleep(2.5)
+        candle.click("shopMain")
+        until = time.monotonic() + 3
+        while time.monotonic() < until:
+            state = candle.shop_state()
+            self.assertEqual(state["panel"], "")
+            self.assertNotIn("resume", state["may"])
+            self.assertIn("stop", state["may"])
+        candle.sim({"lag": 0})
+        candle.sim({"speed": 20})
+        self.finished(candle)
+
+    def test_stop_right_after_the_release(self):
+        candle = self.waiting()
+        self.assertMain(candle, "Resume", state="Waiting")
+        candle.sim({"speed": 1})
+        candle.sim({"lag": 0.3})
+        time.sleep(0.7)
+        candle.click("shopMain")
+        self.assertStopWorks(candle)
+        candle.sim({"lag": 0})
+        self.assertNewJobRuns(candle)
+
+    def test_a_click_just_as_it_appears(self):
+        """That was meant for Pause, which is at the same place."""
+        candle = self.view(job=self.job(*self.LINES))
+        self.assertMain(candle, "Start")
+        x = self.xinput(candle)
+        x.point("shopMain")
+        candle.sim({"speed": 20})
+        candle.click("shopMain")
+        self.panel(candle, "Waiting")
+        for _ in range(2):
+            x.button(True)
+            x.button(False)
+            time.sleep(0.2)
+        self.assertNotIn(RESUME, self.bytes(candle))
+        self.assertMain(candle, "Resume", state="Waiting")
+        x.button(True)
+        x.button(False)
+        self.finished(candle)
+
+    def test_it_says_that_the_spindle_is_on(self):
+        for lines, there in ((["M3 S1001 (on)", "(look at it)", "M0"], True), (["M3 S1001 (on)", "M5 (off)", "M0"], False),
+                             (["M0"], False)):
+            with self.subTest(lines):
+                candle = self.start(self.job("G21 G90", *lines, "M3 S1002 (on)", "G1 X5 F600"))
+                self.panel(candle, "Waiting")
+                self.assertMain(candle, "Resume", state="Waiting")
+                self.assertEqual(candle.sim({"get": "spindle"})["spindle"] > 0, there)
+                text = candle.text("shopPanelText").split("\n")
+                self.assertEqual("The spindle is on." in text, there, text)
+                self.assertEqual("spindle" in " ".join(text), there, text)
+                candle.click("shopMain")
+                self.finished(candle)
+            self.doCleanups()       # one Candle at a time
+
     # --- a line refused before it
 
-    def skipped(self, *lines, **options):
+    def skipped(self, *lines, speed=1):
         """The refused line in front of the M0 has been skipped."""
-        candle = self.start(self.job("G21 G90", *lines), 1, **options)
+        candle = self.start(self.job("G21 G90", *lines), speed)
         self.panel(candle, "Error")
         self.held(candle)
         self.assertEnabled(candle, "shopPanelSkip", True)
@@ -606,7 +745,8 @@ class Waiting(MessageTest):
 
     def assertWaits(self, candle, line):
         self.panel(candle, "Waiting", 5)
-        self.assertIn(f"line {line}", candle.text("shopPanelTitle"))
+        # what is seen follows within 0.1 s
+        candle.wait(lambda: f"line {line}" in candle.text("shopPanelTitle"), 2, f"line {line} in the title")
         self.assertMain(candle, "Resume", state="Waiting")
         time.sleep(0.5)
         self.assertEqual(candle.shop_state()["panel"], "Waiting")
@@ -704,9 +844,11 @@ class Waiting(MessageTest):
                 panel = {n["name"]: n["rect"] for n in self.view_nodes(candle)}["shopPanel"]
                 self.assertLessEqual(panel[0] + panel[2], 1024 - 20)
                 self.assertLess(panel[3], 230)
+                self.assertMain(candle, "Resume")
                 candle.click("shopMain")
                 self.finished(candle)
                 self.assertEqual(candle.program_lines()[1:-1], lines)
+            self.doCleanups()       # one Candle at a time
 
     def test_stop(self):
         candle = self.waiting()
