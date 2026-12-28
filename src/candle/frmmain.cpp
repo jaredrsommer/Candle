@@ -4757,7 +4757,7 @@ void frmMain::updateParser()
         }
 
         // Add command to parser
-        gp->addCommand(args);
+        gp->addCommand(args, m_currentModel->commandAt(i));
 
         // Update table model
         m_currentModel->data()[i].state = GCodeItem::InQueue;
@@ -4826,7 +4826,7 @@ void frmMain::updateParserInBackground()
             }
 
             // Add command to parser
-            gp->addCommand(args);
+            gp->addCommand(args, m_currentModel->commandAt(i));
 
             // Update table model
             m_currentModel->data()[i].state = GCodeItem::InQueue;
@@ -5212,7 +5212,7 @@ void frmMain::loadFileLines(QSharedPointer<LoadSource> lines, int lineCount)
 
             for (const ParsedLine &pl : chunk) {
                 if (pl.keep) {
-                    gp->addCommand(pl.args);
+                    gp->addCommand(pl.args, pl.trimmed);
 
                     if (lazy && pl.offset >= 0) {
                         // Text stays in the source file; only the span is stored.
@@ -5288,7 +5288,7 @@ void frmMain::loadFileLinesStream(std::function<bool(QString &, int &, int &)> n
             stripped = GcodePreprocessorUtils::removeComment(command);
             args = GcodePreprocessorUtils::splitCommand(stripped);
 
-            gp->addCommand(args);
+            gp->addCommand(args, command);
 
             item.command = trimmed.toUtf8();
             item.command.squeeze();

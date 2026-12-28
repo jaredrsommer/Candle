@@ -41,6 +41,8 @@ const double ROUNDING = 0.01;       // mm, a zero set at the end of a jog is off
 // two steps are still to come
 const int MAXJOGS = 2;
 
+const int LONGESTWORD = 8;          // of a file, in the header
+
 const int CLOSETIME = 1000;         // for a jog to end when Candle is closed
 
 const qint64 LONGAGO = -1000000;
@@ -1272,7 +1274,7 @@ ShopController::FitBasis ShopController::fitBasis() const
     // What the program sets by itself does not count
     const FitNotes &notes = m_main->m_viewParser.notes();
     basis.wrongModes = notes.assumptions() & m_wrongModes;
-    basis.toolOffset = notes.cancelsToolOffset() && m_toolOffset;
+    basis.toolOffset = notes.toolOffsetLine() && m_toolOffset;
     return basis;
 }
 
@@ -1307,20 +1309,23 @@ QString ShopController::whyNotChecked() const
 {
     const FitNotes &notes = m_main->m_viewParser.notes();
     frmSettings *settings = m_main->m_settings;
-    const auto inFile = [=](const QString &word) { return tr("Fit not checked: %1 in the file").arg(word); };
+    // As the lines are numbered in the program table. A word that is none may be long
+    const auto inLine = [=](const QString &word, int line) {
+        return tr("Fit not checked: %1 in line %2").arg(word == "(" ? tr("comment") : word.left(LONGESTWORD)).arg(line);
+    };
     const auto isHarmless = [=](const QString &commands) {
         foreach (const QString &line, commands.split('\n'))
             if (!FitNotes::isHarmless(line, m_coordinateSystem)) return false;
         return true;
     };
 
+    if (!notes.unclear().isEmpty()) return inLine(notes.unclear(), notes.unclearLine());
     if (!m_main->m_viewParser.isComplete()) return tr("Fit not checked");
-    if (!notes.unclear().isEmpty()) return inFile(notes.unclear());
     for (int i = 0; i < 6; i++) {
         const QString system = QString("G%1").arg(54 + i);
-        if (notes.systems() & 1 << i && system != m_coordinateSystem) return inFile(system);
+        if (notes.systemLine(i) && system != m_coordinateSystem) return inLine(system, notes.systemLine(i));
     }
-    if (m_fitBasis.toolOffset) return inFile("G49");
+    if (m_fitBasis.toolOffset) return inLine("G49", notes.toolOffsetLine());
 
     const int wrong = m_fitBasis.wrongModes;
     if (wrong) return tr("Fit not checked: no %1 in the file").arg(wrong & FitNotes::Metric ? "G21"

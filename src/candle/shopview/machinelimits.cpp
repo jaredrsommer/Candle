@@ -71,8 +71,12 @@ FitResult checkFit(QVector<LineSegment> &segments, const QVector<ArcExtreme> &ar
     bool moves[3] = { false, false, false };
 
     // Returns whether that is past the end of X or Y
-    const auto add = [&](int axis, float value) {
-        const double place = double(value) + workOffset[axis];
+    const auto add = [&](int axis, float value, double offset) {
+        const double place = double(value) + offset;
+        if (!qIsFinite(place)) {
+            result.unplaced = true;
+            return false;
+        }
         least[axis] = moves[axis] ? qMin(least[axis], place) : place;
         most[axis] = moves[axis] ? qMax(most[axis], place) : place;
         moves[axis] = true;
@@ -84,10 +88,17 @@ FitResult checkFit(QVector<LineSegment> &segments, const QVector<ArcExtreme> &ar
     for (LineSegment &segment : segments) {
         const QVector3D &end = segment.modelEnd();
         const int unknown = segment.unknownAxes();
+        if (unknown & FitNotes::NoMove) {
+            // To where the machine is already, or to a place that is among arcExtremes
+            for (int axis = 0; axis < 2; axis++) if (unknown & 1 << axis) startOutside[axis] = false;
+            segment.setIsOutside(false);
+            continue;
+        }
         bool outside = false;
         for (int axis = 0; axis < 3; axis++) {
-            const bool known = !(unknown & 1 << axis) && !qIsNaN(end[axis]);
-            const bool endOutside = known && add(axis, end[axis]);
+            // An axis that was never given stays where it is
+            const bool known = !(unknown & 1 << axis);
+            const bool endOutside = known && add(axis, end[axis], workOffset[axis]);
             if (axis == 2) continue;
             outside = outside || endOutside || (known && startOutside[axis]);
             startOutside[axis] = endOutside;
@@ -96,10 +107,12 @@ FitResult checkFit(QVector<LineSegment> &segments, const QVector<ArcExtreme> &ar
         result.outside = result.outside || outside;
     }
     for (const ArcExtreme &extreme : arcExtremes) {
-        if (!add(extreme.axis, extreme.value) || extreme.segment < 0) continue;
+        if (!add(extreme.axis, extreme.value, extreme.machine ? 0 : workOffset[extreme.axis]) || extreme.segment < 0) continue;
         segments[extreme.segment].setIsOutside(true);
         result.outside = true;
     }
+
+    if (result.unplaced) return result;
 
     double overrun = TOLERANCE, spare = qInf();
     result.fits = true;
@@ -131,6 +144,7 @@ QString fitText(const FitResult &result, const MachineLimits &limits)
 
     if (!limits.isHomed()) return tr("Home to see limits");
     if (!limits.sizeKnown()) return tr("Machine size unknown");
+    if (result.unplaced) return tr("Fit not checked");
     if (!result.checked) return QString();
     if (result.axis < 0) return tr("Fits");
 

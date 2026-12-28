@@ -116,6 +116,7 @@ class Fit(FitTest):
         candle = self.ready_view()
         self.fits(candle, FITS)
         candle.tool("gcode_send", command="G53 G0 X270 Y50", waitMs=0)
+        candle.wait(lambda: abs(self.mpos(candle)[0] - 270) < 0.01, 30, "the machine to be there")
         self.free(candle)
         candle.click("shopZeroX")
         self.fits(candle, "Goes 10 mm past X+")
@@ -233,12 +234,43 @@ class NotChecked(FitTest):
         self.fits(candle, f"Fit not checked: {what}")
         self.start_says(candle, "Start")
 
+    def line_of(self, name, word):
+        return next(i for i, l in enumerate(file_lines(job_path(name)), 1)
+                    if word in l.split("(")[0].split())
+
+    def test_the_number_is_that_of_the_program_table(self):
+        # which leaves out empty lines
+        candle = self.ready_view()
+        candle.load(self.job("(a)", "", "G21 G90", "", "G92 X0", *END))
+        self.assertNotChecked(candle, "G92 in line 3")
+        # A long word leaves room for the number
+        candle.load(self.job(*["(a)"] * 12344, "THISISNOTGCODE1 X0", *END))
+        self.xinput(candle).resize(1024, 768)
+        self.assertNotChecked(candle, "THISISNO in line 12345")
+
+    def test_comments_in_brackets(self):
+        # The controller refuses the rest after the first closing bracket, and nothing moves
+        candle = self.ready_view()
+        candle.load(self.job("(cavity (with bosses))", *START, "( zero: X0 Y0 (between the pieces) )", "G1 X30 F500", *END))
+        self.fits(candle, FITS)
+        candle.load(self.job(*START, "(a (b) G0 X900", *END))
+        self.assertNotChecked(candle, "comment in line 5")
+
+    def test_places_of_the_machine(self):
+        candle = self.ready_view()
+        for line, text in (("G53 G0 Z0", FITS), ("G28", FITS), ("G53 G0 X390", "Goes 90 mm past X+"),
+                           ("G28 X1000", "Goes 720 mm past X+"), ("G91 G28 Z500", "Goes 485 mm past Z+")):
+            with self.subTest(line):
+                candle.load(self.job(*START, line, "G90 G0 X30 Y0", *END))
+                self.fits(candle, text)
+                self.start_says(candle, "Start" if text == FITS else "Start anyway")
+
     def test_words_in_the_file(self):
         candle = self.ready_view()
         for line in "G92 X0", "G10 L20 P1 X0", "G43.1 Z1", "G38.2 Z-1 F10", "G55":
             with self.subTest(line):
                 candle.load(self.job(*START, line, "G1 X400 F500", *END))
-                self.assertNotChecked(candle, line.split()[0] + " in the file")
+                self.assertNotChecked(candle, f"{line.split()[0]} in line {len(START) + 1}")
         self.top(candle)
         self.assertRed(candle, False)
         candle.load("small.nc")
@@ -246,14 +278,14 @@ class NotChecked(FitTest):
 
     def test_another_coordinate_system(self):
         candle = self.ready_view(job="g55.nc")
-        self.assertNotChecked(candle, "G55 in the file")
+        self.assertNotChecked(candle, f"G55 in line {self.line_of('g55.nc', 'G55')}")
         candle.tool("gcode_send", command="G55", waitMs=0)
         candle.wait(lambda: candle.shop_state()["coordinateSystem"] == "G55", what="G55")
         x, y = G55[:2]
         room, side = min((x, "X"), (y, "Y"))
         self.fits(candle, f"Fits, {room:g} mm spare at {side}{MINUS}")
         candle.load("outside.nc")
-        self.assertNotChecked(candle, "G54 in the file")
+        self.assertNotChecked(candle, f"G54 in line {self.line_of('outside.nc', 'G54')}")
 
     def test_modes_the_file_takes_for_granted(self):
         candle = self.ready_view(job=self.job("G0 X0 Y0 Z5", "G1 X30 F500", "M5 (off)"))

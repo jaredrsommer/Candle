@@ -113,22 +113,24 @@ PointSegment* GcodeParser::addCommand(QString command)
 {
     QString stripped = GcodePreprocessorUtils::removeComment(command);
     auto args = GcodePreprocessorUtils::splitCommand(stripped);
-    return this->addCommand(args);
+    return this->addCommand(args, command);
 }
 
 /**
 * Add a command which has already been broken up into its arguments.
 */
-PointSegment* GcodeParser::addCommand(const QList<QByteArray> &args)
+PointSegment* GcodeParser::addCommand(const QList<QByteArray> &args, const QString &command)
 {
-    if (args.isEmpty()) {
-        return NULL;
-    }
-
     QStringList commandArgs;
 
     foreach (auto &arg, args)
         commandArgs.append(arg);
+
+    m_notes.startLine(command, commandArgs);
+
+    if (args.isEmpty()) {
+        return NULL;
+    }
 
     return processCommand(commandArgs);
 }
@@ -243,7 +245,8 @@ PointSegment *GcodeParser::processCommand(const QStringList &args)
     QList<float> gCodes;
     PointSegment *ps = NULL;
 
-    m_notes.addLine(args);
+    const int command = m_commandNumber;
+    m_notes.addLine(args, m_currentPoint, command);
 
     // Handle F code
     double speed = GcodePreprocessorUtils::parseCoord(args, 'F');
@@ -268,6 +271,7 @@ PointSegment *GcodeParser::processCommand(const QStringList &args)
     foreach (float code, gCodes) {
         ps = handleGCode(code, args);
     }
+    if (m_commandNumber == command) m_notes.withoutPoint(command);
 
     return ps;
 }

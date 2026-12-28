@@ -1,6 +1,7 @@
 // This file is a part of "Candle" application.
 
 #include <QtTest>
+#include <QRandomGenerator>
 
 #include "parser/gcodeviewparse.h"
 #include "shopview/machinelimits.h"
@@ -238,16 +239,66 @@ private slots:
         QVERIFY(!segments[0].isOutside());
     }
 
-    void machineCoordinatesAreLeftOut()
+    void machineCoordinates_data()
     {
-        // As a work coordinate Z0 is fine, but Z35 is not: nor is what the parser makes of X-200
-        QCOMPARE(text("G21 G90\nG0 X10 Y80 Z5\nG53 G0 Z35\nX30\nX60\n"), QString("Fits, 30 mm spare at X\u2212"));
-        QCOMPARE(text("G21 G90\nG0 X10 Y80 Z5\nG53 G0 X-200 Y-100\nX30 Y50\n"), QString("Fits, 30 mm spare at X\u2212"));
-        QCOMPARE(text("G21 G90\nG0 X10 Y80 Z5\nG91 G28 Z500\nG90\nX30\nG28\nM5\nM30\n"), QString("Fits, 30 mm spare at X\u2212"));
-        QCOMPARE(text("G21 G90\nG0 X10 Y80 Z5\nG30\nX30 Y30 Z-40\n"), QString("Goes 20 mm past Z\u2212"));
-        // The same place again is a place in work coordinates
-        QCOMPARE(text("G21 G90\nG0 X10 Y80 Z5\nG53 G0 Z-30\nZ-30\n"), QString("Goes 10 mm past Z\u2212"));
-        QCOMPARE(text("G21 G90\nG0 X10 Y80 Z5\nG53 G0 X-60\nG0 X-60\n"), QString("Goes 40 mm past X\u2212"));
+        QTest::addColumn<QString>("lines");
+        QTest::addColumn<QString>("expected");
+        // Travel is -284..0, -180..0 and -40..0, work zero -264, -160, -20
+
+        // G53 names a place of the machine, whatever the parser makes of it
+        QTest::newRow("top of Z") << "G53 G0 Z0\nX30" << "Fits, 30 mm spare at X\u2212";
+        QTest::newRow("above Z") << "G53 G0 Z35\nX30" << "Goes 35 mm past Z+";
+        QTest::newRow("in reach") << "G53 G0 X-200 Y-100\nX30 Y50" << "Fits, 30 mm spare at X\u2212";
+        QTest::newRow("near the end") << "G53 G0 X-3.5\nX30" << "Fits, 3.5 mm spare at X+";
+        QTest::newRow("out of reach") << "G53 G0 X900\nX30" << "Goes 900 mm past X+";
+        QTest::newRow("alone in its line") << "G53 X-290\nX30" << "Goes 6 mm past X\u2212";
+        QTest::newRow("absolute after G91") << "G91\nG53 G0 X-290\nG90\nX30" << "Goes 6 mm past X\u2212";
+        QTest::newRow("inches") << "G20\nG53 G0 X-12\nG21 X30" << "Goes 20.8 mm past X\u2212";
+        // The same number again is a place in work coordinates
+        QTest::newRow("then work Z") << "G53 G0 Z-30\nZ-30" << "Goes 10 mm past Z\u2212";
+        QTest::newRow("then work X") << "G53 G0 X-60\nG0 X-60" << "Goes 40 mm past X\u2212";
+
+        // G28 and G30 go to the place named first. The stored one after that is not known
+        QTest::newRow("G28 alone") << "G28\nM5" << "Fits, 30 mm spare at X\u2212";
+        QTest::newRow("G30 alone") << "G30\nX30 Y30 Z-40" << "Goes 20 mm past Z\u2212";
+        QTest::newRow("G28 by way of") << "G28 X50 Y60\nX30" << "Fits, 30 mm spare at X\u2212";
+        QTest::newRow("G28 by way of outside") << "G28 X1000\nX30" << "Goes 736 mm past X+";
+        QTest::newRow("G30 by way of outside") << "G30 Y200\nY30" << "Goes 40 mm past Y+";
+        QTest::newRow("G28 relative") << "G91 G28 Z500\nG90\nX30" << "Goes 485 mm past Z+";
+        QTest::newRow("G28 relative, in place") << "G91 G28 Z0\nG90\nX30" << "Fits, 30 mm spare at X\u2212";
+        QTest::newRow("G28 after an arc") << "G17 G2 X30 Y80 I10 J0 F100\nG28 X1000\nG0 X30" << "Goes 736 mm past X+";
+        QTest::newRow("G28 in inches") << "G20 G90 G28 X11\nG21 X30" << "Goes 15.4 mm past X+";
+    }
+
+    void machineCoordinates()
+    {
+        QFETCH(QString, lines);
+        QFETCH(QString, expected);
+        QCOMPARE(text("G21 G90\nG0 X10 Y80 Z5\n" + lines + '\n'), expected);
+    }
+
+    void machineCoordinatesFirst()
+    {
+        // Nothing moved before that the parser could go on with
+        QCOMPARE(text("G21 G90\nG28 X1000\n"), QString("Goes 736 mm past X+"));
+        QCOMPARE(text("G21 G90\nG53 G0 X5\n"), QString("Goes 5 mm past X+"));
+        QCOMPARE(text("G53 G0 Z0\n"), QString("Fits"));
+
+        // The usual beginning: up from wherever it is, which is no way at all
+        GcodeViewParse p;
+        parse(p, "G21\nG91 G28 Z0\nG90\nG0 X30 Y80 Z5\n");
+        QCOMPARE(p.notes().unclear(), QString());
+        QCOMPARE(fitText(check(p), table()), QString("Fits, 50 mm spare at X\u2212"));
+        parse(p, "G21\nG91 G28 Z5\nG90\nG0 X30 Y80 Z5\n");
+        QCOMPARE(p.notes().unclear(), QString("G91"));
+    }
+
+    void machineCoordinatesOutsideAreRed()
+    {
+        GcodeViewParse p;
+        parse(p, "G21 G90\nG0 X10 Y80 Z5\nG28 X1000\nG0 X30\nG53 G0 Y3\nG0 X40 Y80\n");
+        QVERIFY(check(p).outside);
+        QCOMPARE(reds(p), QList<int>({ 1, 3 }));
     }
 
     void bothTravelDirections()
@@ -274,7 +325,6 @@ private slots:
         QVERIFY(!r.checked && !r.fits);
         QCOMPARE(fitText(r, table()), QString());
         QCOMPARE(text("G21 G90\nM3 S1000\nM5\n"), QString());
-        QCOMPARE(text("G53 G0 Z0\n"), QString());
     }
 
     void withoutLimitsNothingIsClaimed()
@@ -330,6 +380,165 @@ private slots:
         QCOMPARE(text("G21 G90 G19\nG0 X120 Y60 Z-10\nG2 Y100 Z-10 J20 K0 F500\n"), QString("Fits, 60 mm spare at Y+"));
     }
 
+    void halfCirclesByRadius()
+    {
+        // By rounding the root of 4R2 - d2 is that of a negative number
+        const QString begin = "G21 G90 G17\n";
+        const QVector3D zero(20, 20, -20);
+        const bool plus[3] = { true, true, true };
+        MachineLimits l;
+        l.setTravel(QVector3D(300, 180, 45));
+        l.learnDirections(QVector3D(1, 1, -1), plus);
+        const auto of = [&](const QString &lines) {
+            GcodeViewParse p;
+            parse(p, begin + lines);
+            return p.notes().unclear() + fitText(check(p, zero, l), l);
+        };
+        QCOMPARE(of("G0 X87.173 Y154.73 Z5\nG2 X160.351 Y154.73 R36.589 F2000\nG0 X160.351 Y60\n"),
+            QString("Goes 31.4 mm past Y+"));
+        QCOMPARE(of("G0 X178.24 Y118.614 Z5\nG2 X178.24 Y178.252 R29.819 F2000\nG0 Z5\n"),
+            QString("Goes 18.3 mm past Y+"));
+        // Its end counts in any case
+        QCOMPARE(of("G0 X178.24 Y18.614 Z5\nG3 X178.24 Y178.252 R79.819 F2000\n"), QString("Goes 18.3 mm past Y+"));
+        // The controller refuses these
+        QCOMPARE(of("G0 X10 Y10 Z5\nG2 X30 Y10 R9 F2000\n").left(2), QString("R9"));
+        QCOMPARE(of("G0 X10 Y10 Z5\nG2 X10 Y10 R9 F2000\n").left(2), QString("R9"));
+        QCOMPARE(of("G0 X10 Y10 Z5\nG2 X30 Y10 I10 R10 F2000\n").left(3), QString("R10"));
+    }
+
+    void arcsByRadiusAtRandom()
+    {
+        // Against the same arc by plain geometry, from the numbers as they are written
+        QRandomGenerator random(20271228);
+        const auto places = [&](double low, double high) {
+            return QString::number(low + random.generateDouble() * (high - low), 'f', 3);
+        };
+        int outside = 0;
+        for (int i = 0; i < 5000; i++) {
+            const QString r = places(1, 40), x = places(60, 180), y = places(30, 130);
+            const double radius = r.toDouble();
+            const double angle = random.bounded(4) * M_PI / 2 + (i % 2 ? random.generateDouble() * M_PI / 2 : 0);
+            const double chord = i % 3 ? 2 * radius : radius * (0.1 + 1.8 * random.generateDouble());
+            const QString toX = QString::number(x.toDouble() + chord * cos(angle), 'f', 3);
+            const QString toY = QString::number(y.toDouble() + chord * sin(angle), 'f', 3);
+            const bool clockwise = random.bounded(2);
+
+            const double x0 = x.toDouble(), y0 = y.toDouble(), x1 = toX.toDouble(), y1 = toY.toDouble();
+            const double d = hypot(x1 - x0, y1 - y0);
+            const double h = sqrt(qMax(0.0, radius * radius - d * d / 4)) * (clockwise ? -1 : 1);
+            const double cx = (x0 + x1) / 2 - h * (y1 - y0) / d, cy = (y0 + y1) / 2 + h * (x1 - x0) / d;
+            // The short way round, so a side is reached if it lies beyond the chord
+            double top = qMax(y0, y1), right = qMax(x0, x1), bottom = qMin(y0, y1), left = qMin(x0, x1);
+            const auto passes = [&](double px, double py) {
+                const double side = (x1 - x0) * (py - y0) - (y1 - y0) * (px - x0);
+                return clockwise ? side > 1e-9 : side < -1e-9;
+            };
+            const double reach = hypot(x0 - cx, y0 - cy);
+            if (passes(cx, cy + reach)) top = cy + reach;
+            if (passes(cx, cy - reach)) bottom = cy - reach;
+            if (passes(cx + reach, cy)) right = cx + reach;
+            if (passes(cx - reach, cy)) left = cx - reach;
+
+            const QString program = QString("G21 G90 G17\nG0 X%1 Y%2 Z5\nG%3 X%4 Y%5 R%6 F500\n")
+                .arg(x, y, clockwise ? "2" : "3", toX, toY, r);
+            GcodeViewParse p;
+            parse(p, program);
+            QVERIFY2(p.notes().unclear().isEmpty(), qPrintable(program));
+            // Work zero is chosen so that the top or the right side is close to the end
+            const double beyond = random.generateDouble() * 4 - 2;
+            const bool byTop = random.bounded(2);
+            const FitResult f = check(p, byTop ? QVector3D(-280 - left + 5, beyond - top, -20)
+                                               : QVector3D(beyond - right, -175 - bottom, -20));
+            if (qAbs(beyond) < 0.05) continue;
+            QVERIFY2(f.checked && f.fits == (beyond < 0), qPrintable(program));
+            QVERIFY2(f.axis == (byTop ? 1 : 0) && f.side == 1, qPrintable(program));
+            QVERIFY2(qAbs(f.amount - qAbs(beyond)) < 0.05, qPrintable(program));
+            outside += !f.fits;
+        }
+        QVERIFY(outside > 2000);
+    }
+
+    void aVeryShortArcIsNoCircle()
+    {
+        // 0.05 mm of a circle of 1 m: less than 1e-4 of a turn, and the controller goes only that far
+        QCOMPARE(text("G21 G90 G17\nG0 X100 Y80 Z5\nG3 X100 Y80.05 I-1000 J0 F500\n"),
+            QString("Fits, 79.9 mm spare at Y+"));
+        QCOMPARE(text("G21 G90 G17\nG0 X100 Y80 Z5\nG3 X100 Y80 I-1000 J0 F500\n").left(4), QString("Goes"));
+    }
+
+    void whatCannotBePlacedIsNotSilent()
+    {
+        QVector<LineSegment> segments;
+        LineSegment s(QVector3D(0, 0, 0), QVector3D(50, 60, 0), 0);
+        s.setModelEnd(QVector3D(50, 60, 0));
+        segments << s;
+        s.setModelEnd(QVector3D(qQNaN(), 60, 0));
+        segments << s;
+        FitResult r = checkFit(segments, {}, OFFSET, table());
+        QVERIFY(!r.fits);
+        QCOMPARE(fitText(r, table()), QString("Fit not checked"));
+        segments.removeLast();
+        r = checkFit(segments, { { 0, 1, float(qQNaN()) } }, OFFSET, table());
+        QCOMPARE(fitText(r, table()), QString("Fit not checked"));
+    }
+
+    void anArcFromAnUnknownHeight()
+    {
+        // Only where it ends is known, not what is drawn on the way
+        QCOMPARE(text("G21 G90 G17\nG0 X30 Y80\nG2 X100 Y80 I35 J0 Z5 F500\n"), QString("Fits, 45 mm spare at Y+"));
+        QCOMPARE(text("G21 G90 G17\nG0 X30 Y80 Z5\nG53 G0 Z-39\nG2 X100 Y80 R50 Z5 F500\n"),
+            QString("Fits, 50 mm spare at X\u2212"));
+        QCOMPARE(text("G21 G90 G17\nG0 X30 Y80\nG2 X100 Y80 I35 J0 Z-30 F500\n"), QString("Goes 10 mm past Z\u2212"));
+    }
+
+    void linesThatMoveNothingAfterAnArc()
+    {
+        // To the parser each of these is one more arc, without a centre
+        const QString arc = "G21 G90 G17\nG0 X80 Y80 Z5\nG2 X120 Y80 I20 J0 F500\n";
+        QCOMPARE(text(arc + "M5\nS100\nG4 P1\nM30\n"), QString("Fits, 60 mm spare at Y+"));
+    }
+
+    void comments_data()
+    {
+        QTest::addColumn<QString>("line");
+        QTest::addColumn<QString>("unclear");
+
+        QTest::newRow("plain") << "(cavity)" << "";
+        // A comment ends at the first bracket. What is left is refused as a whole, and moves nothing
+        QTest::newRow("in brackets") << "(cavity (with bosses))" << "";
+        QTest::newRow("with words for the parser") << "( zero: X0 Y0 = centre (between), Z0 = top (never cut) )" << "";
+        QTest::newRow("with a mode") << "(rel (G91))" << "";
+        QTest::newRow("after a word") << "G0 X30 (to (the) side)" << "";
+        QTest::newRow("a refused place") << "X900 )" << "";
+        QTest::newRow("a refused place after words") << "G0 X900 Y70 (a (b))" << "";
+        QTest::newRow("to the end of the line") << "G0 X30 ; (G91 (G20" << "";
+        QTest::newRow("never closed") << "G0 X30 (no" << "";
+        // More than the parser sees, or something else
+        QTest::newRow("a word that only the controller sees") << "(a (b) G0 X900" << "(";
+        QTest::newRow("a word that is taken for a comment") << "(a) X900 )" << "";
+        QTest::newRow("a mode that only the parser sees") << "(G91 (b))" << "(";
+    }
+
+    void comments()
+    {
+        QFETCH(QString, line);
+        QFETCH(QString, unclear);
+        GcodeViewParse p;
+        parse(p, "G21 G90\nG0 X30 Y80 Z5\n" + line + "\nX40 Y80 Z5\n");
+        QCOMPARE(p.notes().unclear(), unclear);
+        if (unclear.isEmpty()) QCOMPARE(fitText(check(p), table()), QString("Fits, 50 mm spare at X\u2212"));
+    }
+
+    void aCommentThatOnlyTheParserFollows()
+    {
+        // It takes this for a place, and that is not where the next moves start
+        const QString begin = "G21 G90 G17\nG0 X30 Y80 Z5\n(X0 (left))\n";
+        QCOMPARE(text(begin + "Y90\n"), QString("Fits, 50 mm spare at X\u2212"));
+        GcodeViewParse p;
+        parse(p, begin + "G91 X10\n");
+        QCOMPARE(p.notes().unclear(), QString("G91"));
+    }
+
     void arcsWithoutAnyZ()
     {
         // As for a laser. The 3D view does not show these
@@ -378,6 +587,16 @@ private slots:
         QTest::newRow("an arc after G28") << begin + "G28 X0\nG2 X10 Y10 I5 F100\n" << "G2";
         QTest::newRow("a negative radius") << begin + "G2 X20 Y10 R-20 F100\n" << "R-20";
         QTest::newRow("a radius in another plane") << begin + "G18 G2 X20 Z5 R20 F100\n" << "R20";
+        QTest::newRow("an axis twice") << begin + "X5 X900\n" << "X900";
+        QTest::newRow("a move with a tool change") << begin + "M6 T1 X900\n" << "M6";
+        QTest::newRow("an arc to a place of the machine") << begin + "G17\nG53 G2 X20 Y10 I5 F100\n" << "G53";
+        // Refused, so that the next lines start from another place
+        QTest::newRow("an arc with two radii") << begin + "G17\nG2 X20 Y10 I6 J0 F100\n" << "G2";
+        QTest::newRow("an arc in the other plane") << begin + "G17\nG2 X20 Y10 K5 F100\n" << "G2";
+        QTest::newRow("an arc that only sinks") << begin + "G17 G91\nG3 Z2 I5 F100\n" << "G3";
+        QTest::newRow("a line with a centre") << begin + "G1 X20 I5 F100\n" << "X20";
+        QTest::newRow("a line with a word too many") << begin + "G1 X20 P5 F100\n" << "P5";
+        QTest::newRow("after the end, by the machine") << begin + "M30\nG53 G0 X5\n" << "M30";
         QTest::newRow("an arc without a centre") << begin + "G2 X20 Y10 F100\n" << "G2";
         QTest::newRow("after the end") << begin + "M30\nG0 X5\n" << "M30";
         QTest::newRow("a subprogram") << begin + "M98 P100\n" << "M98";
@@ -407,13 +626,19 @@ private slots:
 
         GcodeViewParse p;
         parse(p, "G21 G90 G55\nG0 X1 Y1\nG54 X2\nM6\nG49\n");
-        QCOMPARE(p.notes().systems(), 3);
-        QVERIFY(p.notes().changesTool() && p.notes().cancelsToolOffset());
+        // each with the line that says it first
+        QCOMPARE(p.notes().systemLine(0), 3);
+        QCOMPARE(p.notes().systemLine(1), 1);
+        QCOMPARE(p.notes().systemLine(2), 0);
+        QCOMPARE(p.notes().toolOffsetLine(), 5);
+        QVERIFY(p.notes().changesTool());
+        parse(p, "G21 G90\n\n(X (Y))\nG92 X0\nG10 L20 P1 X0\n");
+        QCOMPARE(p.notes().unclearLine(), 4);
     }
 
     void harmlessCommands()
     {
-        for (const char *line : { "", "M3 S1000", "G21 G90 G17", "g54", "G4 P2", "M8 (G92 X0)", "M5 ;G0 X5" })
+        for (const char *line : { "", "M3 S1000", "G21 G90 G17", "g54", "G4 P2", "M8 (G92 X0)", "M5 ;G0 X5", "M8 (on (now))" })
             QVERIFY2(FitNotes::isHarmless(line, "G54"), line);
         for (const char *line : { "G92 X0", "G55", "G0 X5", "G91", "G20", "$H", "G10 L20 P1 X0", "Z5", "M30",
                 "%x = 5", "[x]", "G43.1 Z5", "G49", "G28" })

@@ -68,7 +68,7 @@ public:
     double getSpindleSpeed() const;
     void setSpindleSpeed(double spindleSpeed);
 
-    // See LineSegment
+    // See LineSegment and FitNotes
     int unknownAxes() const { return m_unknownAxes; }
     void setUnknownAxes(int axes) { m_unknownAxes = axes; }
 

@@ -79,9 +79,9 @@ public:
     bool isOutside() const { return m_flags.isOutside; }
     void setIsOutside(bool outside) { m_flags.isOutside = outside; }
 
-    // FitNotes::Axis bits: where these axes end is not known in work coordinates
+    // FitNotes::Axis bits: where these axes end is not known in work coordinates. And the first Mark bits
     int unknownAxes() const { return m_flags.unknownAxes; }
-    void setUnknownAxes(int axes) { m_flags.unknownAxes = axes; }
+    void setUnknownAxes(int axes) { m_flags.unknownAxes = axes & 31; }
 
     int vertexIndex() const;
     void setVertexIndex(int vertexIndex);
@@ -114,7 +114,7 @@ private:
         uint16_t isZMovement : 1;
         uint16_t isInverseTimeFeed : 1;
         uint16_t isOutside : 1;
-        uint16_t unknownAxes : 3;
+        uint16_t unknownAxes : 5;
     };
 
     Flags m_flags;

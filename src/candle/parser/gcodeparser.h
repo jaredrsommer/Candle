@@ -37,7 +37,8 @@ public:
     void reset(const QVector3D &initialPoint = Util::nVector(),
         const QVector3D &initialAxes = Util::nVector());
     PointSegment *addCommand(QString command);
-    PointSegment *addCommand(const QList<QByteArray> &args);
+    // args as from splitCommand(removeComment(command)). For every line, also an empty one
+    PointSegment *addCommand(const QList<QByteArray> &args, const QString &command);
     QVector3D* getCurrentPoint();
     QList<PointSegment *> expandArc();
     QStringList preprocessCommands(QStringList commands);

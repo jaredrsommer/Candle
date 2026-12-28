@@ -45,6 +45,7 @@ private:
 
 struct FitResult
 {
+    bool unplaced = false;      // a place is no number: nothing can be said
     bool checked = false;       // there is something that can be compared, and the limits are known
     bool fits = false;
     bool outside = false;       // some segments are set to be outside

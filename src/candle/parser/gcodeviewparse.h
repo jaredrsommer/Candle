@@ -15,12 +15,17 @@
 #include "gcodeparser.h"
 #include "../utils/util.h"
 
-// The place where a part of an arc goes farthest along one axis
+// A place that is not the end of a segment, for one axis: where an arc goes farthest, or
+// a target of G53, G28 or G30
 struct ArcExtreme
 {
-    int segment;        // -1 for an arc that is not drawn, as Z was never given: its end is here, too
+    ArcExtreme(int segment = -1, int axis = 0, float value = 0, bool machine = false)
+        : segment(segment), axis(axis), value(value), machine(machine) {}
+
+    int segment;        // -1 for what is not drawn, like an arc before Z was given: its end is here, too
     int axis;
     float value;
+    bool machine;       // machine coordinates
 };
 
 class GcodeViewParse
@@ -64,9 +69,9 @@ public:
 
     // For checkFit()
     const FitNotes &notes() const { return m_notes; }
-    // How far arcs reach between the points they are drawn with
+    // How far arcs reach between the points they are drawn with, and the targets of notes()
     const QVector<ArcExtreme> &arcExtremes() const { return m_arcExtremes; }
-    // Not a part of a program, from an aborted update
+    // Not a part of a program, from an aborted update, and every move has its place
     bool isComplete() const { return m_complete; }
     void setIncomplete() { m_complete = false; }
     // Another one whenever the segments are others
@@ -100,7 +105,8 @@ private:
 
     // Debug
     bool debug;
-    void addArcExtremes(PointSegment *arc, const QVector3D &start, int firstSegment);
+    // Whether it could be placed
+    bool addArcExtremes(PointSegment *arc, const QVector3D &start, int firstSegment);
     void updateViewBounds(const QVector3D &point);
     void updateModelBounds(const QVector3D &point);
 
