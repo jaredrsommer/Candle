@@ -442,7 +442,32 @@ void ShopController::settingsReceived()
 
 void ShopController::programLoading()
 {
+    if (m_active) {
+        // What was wanted before must not start in the middle
+        m_request = NoRequest;
+        m_jogWaiting = false;
+        m_goTo = NotGoing;
+    }
     notify();
+}
+
+bool ShopController::takesFile() const
+{
+    return !m_active || (!isLoading() && m_main->m_senderState == frmMain::SenderStopped);
+}
+
+bool ShopController::takesCommand(const QString &command)
+{
+    // Queries and unlocking go on, and what Candle itself sends at rest
+    static const QRegularExpression still("^\\$([$#GINXC]|\\d+=.*)?$");
+    if (!isOpeningFile()) return true;
+
+    const QString line = words(command);
+    if (line.startsWith('$') ? line.contains(still) : !mayMove(line)) return true;
+
+    if (line == "$H") m_main->m_homing = false;
+    m_main->ui->txtConsole->appendPlainText(tr("Not sent while a file is being opened: %1").arg(command));
+    return false;
 }
 
 void ShopController::programLoaded()
@@ -494,7 +519,8 @@ bool ShopController::takesRuntimeCommand(const QString &command) const
 {
     // Until a stop is over nothing may release the machine. A reset may come
     // from anywhere: the emergency button is a script too
-    return !stopping() || command == "\x18";
+    static const QRegularExpression starts("[~A-Za-z$]");
+    return (!stopping() && !(isOpeningFile() && command.contains(starts))) || command == "\x18";
 }
 
 void ShopController::runtimeCommandSent(const QString &command)
@@ -1263,7 +1289,7 @@ bool ShopController::mayPause() const
 
 bool ShopController::mayResume() const
 {
-    if (!m_active || isStale()) return false;
+    if (!m_active || isStale() || isLoading()) return false;
 
     const ShopState::Screen current = screen();
     if (current != ShopState::Paused && current != ShopState::ChangingTool) return false;

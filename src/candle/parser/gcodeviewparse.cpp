@@ -118,17 +118,17 @@ bool GcodeViewParse::axisRotationUsed(GcodeViewParse::RotationAxis axis)
     if (m_lineSegments->count() > 0) {
         switch (axis) {
             case RotationAxisA:
-                if (!qIsNaN(m_lineSegments->last().axesEnd().x())){
+                if (!qIsNaN(m_lineSegments->constLast().axesEnd().x())){
                     return true;
                 }
                 break;
             case RotationAxisB:
-                if (!qIsNaN(m_lineSegments->last().axesEnd().y())){
+                if (!qIsNaN(m_lineSegments->constLast().axesEnd().y())){
                     return true;
                 }
                 break;
             case RotationAxisC:
-                if (!qIsNaN(m_lineSegments->last().axesEnd().z())){
+                if (!qIsNaN(m_lineSegments->constLast().axesEnd().z())){
                     return true;
                 }
                 break;

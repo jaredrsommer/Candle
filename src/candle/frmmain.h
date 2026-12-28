@@ -357,6 +357,7 @@ private:
     // Parsers
     GcodeViewParse m_viewParser;
     GcodeViewParse m_probeParser;
+    GcodeViewParse m_noParser;      // empty: what is drawn while a file is opened in the shop view
 
     // State
     SenderState m_senderState;
@@ -485,6 +486,12 @@ private:
     void setShopView(bool on);
     bool isShopViewOpen() const;
     bool visualizerVisible() const;
+    // A file is opened in the shop view. In the classic view these do nothing
+    void beginShopLoad(QProgressDialog &progress);
+    void waitForShopLoad(QProgressDialog &progress, const std::shared_ptr<std::atomic<bool>> &cancel,
+        const std::atomic_int &rowsLoaded);
+    void endShopLoad();
+    void finishShopLoad();
     void hideFloatingDocks();
     QByteArray saveLayout();
     void loadShopView();

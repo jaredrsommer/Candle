@@ -17,9 +17,9 @@ import time
 import unittest
 import zlib
 
-from harness import G54, file_lines, shortcuts
+from harness import G54, ToolError, file_lines, shortcuts
 from test_jog_zero import FAST, JogTest
-from test_stop_pause import REAL, SLOW, job_path
+from test_stop_pause import HOLD, REAL, RESUME, SLOW, job_path
 from xinput import XInput
 
 JOGS = ["shopJog" + axis + way for axis in "XYZ" for way in ("Plus", "Minus")]
@@ -28,8 +28,10 @@ STEPS = {"shopStep001": 0.01, "shopStep01": 0.1, "shopStep1": 1, "shopStep10": 1
 SPEEDS = {"shopSpeedSlow": 0, "shopSpeedMedium": 1, "shopSpeedFast": 2}
 OVERRIDES = ["shopFeedMinus", "shopFeedPlus", "shopSpindleMinus", "shopSpindlePlus"]
 MACHINE = ["shopMain", "shopStop", "shopOpen", *JOGS, *ZEROS, "shopGoXY", *STEPS, *SPEEDS, *OVERRIDES]
+MOVING = {"home", "unlock", "start", "resume", "jog", "goToXY0", "raiseZ"}
+LENT = "cboCommand", "cmdCommandSend", "cmdFit", "cmdTop", "cmdPerspective"
 SIZES = (1024, 768), (1280, 800), (1920, 1080)
-WELL, WHITE = (0x15, 0x1a, 0x1e), (255, 255, 255)
+WELL, WHITE, PATH = (0x15, 0x1a, 0x1e), (255, 255, 255), (0x73, 0x82, 0x8c)
 
 
 def pixels(path):
@@ -884,6 +886,13 @@ class Layout(ViewTest):
 
 
 class BigFile(ViewTest):
+    def progress(self, candle):
+        """Of the lines that are read, 0 to 1."""
+        for window in json.loads(candle.tool("ui_tree", filter="QProgress"))["windows"]:
+            for node in window.get("children", ()):
+                if node["class"] == "QProgressBar" and window["class"] == "QProgressDialog":
+                    return node["value"] / node["maximum"]
+
     def big(self, lines):
         with tempfile.NamedTemporaryFile("w", suffix=".nc", delete=False) as f:
             f.write("G21 G90\n")
@@ -891,6 +900,128 @@ class BigFile(ViewTest):
                 f.write(f"G1 X{i % 100}.{i % 7} Y{i // 100 % 100} F1000\n")
         self.addCleanup(os.remove, f.name)
         return f.name
+
+    def arcs(self, lines):
+        """Quick to read, and long to make a toolpath of: small half circles, row after row,
+        of 36 lines each."""
+        with tempfile.NamedTemporaryFile("w", suffix=".nc", delete=False) as f:
+            f.write("G21 G90 G17\nG0 X0 Y0\nG1 Z-1 F500\n")
+            for i in range(lines):
+                row, column = divmod(i, 250)
+                x, way = (column + 1, 0.5) if row % 2 == 0 else (249 - column, -0.5)
+                f.write(f"G2 X{x} Y{row * 150 / lines * 250:.3f} I{way} J0 F1000\n")
+        self.addCleanup(os.remove, f.name)
+        return f.name
+
+    def opening(self, candle, path):
+        """Until it is under way."""
+        candle.tool("file_load", path=path, wait=False)
+        candle.wait(lambda: self.loading(candle), 20, "the file to be read")
+
+    def loading(self, candle):
+        return candle.shop_state()["loading"]
+
+    def opened(self, candle):
+        candle.wait(lambda: not self.loading(candle), 60, "the file to be open")
+
+    def test_candle_answers_all_the_time(self):
+        """Also after the last line was read, when the toolpath is made of the arcs."""
+        candle = self.view()
+        self.opening(candle, self.arcs(100000))
+        delays = []
+        while not delays or self.loading(candle):
+            start = time.monotonic()
+            candle.shop_state()
+            delays.append(round(time.monotonic() - start, 2))
+        self.assertGreater(len(delays), 5)
+        # the last answer had to wait for the first picture, which takes its time in a test
+        self.assertLess(max(delays[:-1]), 0.5, delays)
+        self.assertLess(delays[-1], 2, delays)
+
+    def test_stop_works_when_all_lines_are_read(self):
+        candle = self.ready_view()
+        x = self.xinput(candle)
+        x.point("shopStop")
+        candle.tool("gcode_send", command="G1 X0 F100", waitMs=0)
+        candle.wait(lambda: self.sim_state(candle) == "Run", what="a long move")
+        self.opening(candle, self.arcs(100000))
+        candle.wait(lambda: self.progress(candle) == 1, 20, "the last line")
+        start = time.monotonic()
+        x.button(True)
+        x.button(False)
+        candle.wait(lambda: HOLD in self.bytes(candle), 20, "the hold")
+        self.assertLess(time.monotonic() - start, 1)     # seconds without this, also at full load
+        self.assertTrue(self.loading(candle), "the file was opened too fast for this test")
+
+    def test_nothing_moves_while_a_file_is_opened(self):
+        candle = self.ready_view()
+        x = self.xinput(candle)
+        candle.click("shopConsole")
+        candle.wait(lambda: candle.visible("cboCommand"), what="the console")
+        x.click("cboCommand")
+        candle.tool("ui_set", objectName="cboCommand", value="G0X10")
+        received = len(candle.received())
+        self.opening(candle, self.arcs(100000))
+        x.key("Return", True)
+        x.key("Return", False)
+        x.click("cmdCommandSend")
+        for command in "G0X11", "$H", "$J=G91X1F100", "M3S100":
+            candle.tool("gcode_send", command=command, waitMs=0)
+        for tool, action in ("motion_control", "resume"), ("job_control", "start"):
+            with self.assertRaises(ToolError):
+                candle.tool(tool, action=action)
+        self.assertFalse(MOVING & set(candle.shop_state()["may"]))
+        nodes = self.nodes(candle)
+        for name in LENT:
+            self.assertFalse(nodes[name].get("enabled", True), name)
+        self.assertTrue(self.loading(candle), "the file was opened too fast for this test")
+        self.opened(candle)
+        self.free(candle)
+        self.assertEqual([l for l in candle.received()[received:] if not re.match(r"\$[$#G]|S\d", l)], [])
+        self.assertNotIn(RESUME, self.bytes(candle))
+        self.assertEqual(candle.state()["sender"], "Stopped")
+        nodes = self.nodes(candle)
+        for name in LENT:
+            self.assertTrue(nodes[name].get("enabled", True), name)
+        x.click("cmdCommandSend")
+        candle.wait(lambda: "G0X10" in candle.received(), what="the line when it is open")
+
+    def test_go_to_zero_does_not_go_on(self):
+        candle = self.ready_view(at="X150 Y100 Z-75")
+        candle.shop("goToXY0")
+        candle.wait(lambda: self.jogs(candle), what="Z to go up")
+        self.opening(candle, self.arcs(100000))
+        candle.sim({"speed": 100})
+        self.opened(candle)
+        self.free(candle)
+        self.assertEqual(self.mpos(candle)[:2], [150, 100])
+
+    def test_the_view_while_a_file_is_opened(self):
+        """Its toolpath is being written then: nothing may read it."""
+        candle = self.view()
+        x = self.xinput(candle)
+        path = self.arcs(100000)
+        for _ in range(2):
+            self.opening(candle, path)
+            count = 0
+            while self.loading(candle):
+                x.resize(*SIZES[count % 2])     # paints it
+                x.point("glwVisualizer", corner=(100, 100))
+                x.button(True)
+                x.point("glwVisualizer", corner=(130, 120))
+                x.button(False)
+                count += 1
+            self.assertGreater(count, 2)
+        self.assertMain(candle, "Start")
+        self.assertIn(PATH, self.background(candle)[1])
+
+    def test_candle_stays_while_a_file_is_opened(self):
+        candle = self.view()
+        self.opening(candle, self.arcs(100000))
+        candle.trigger("actFileExit")
+        self.opened(candle)
+        self.assertMain(candle, "Start")
+        candle.restart()
 
     def test_stop_works_while_a_file_is_opened(self):
         candle = self.ready_view()

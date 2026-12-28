@@ -42,6 +42,11 @@ public:
     void settingsReceived();                    // the answer to $$ was stored
     void programLoading();                      // a file is being opened
     void programLoaded();
+    // While a file is opened in the shop view nothing may start to move. It takes a while,
+    // and Candle goes on with events. In the classic view these change nothing
+    bool isOpeningFile() const { return m_active && isLoading(); }
+    bool takesFile() const;
+    bool takesCommand(const QString &command);  // a line that is about to be sent
     bool holdsSending() const { return m_hold.holdsSending(); }
     bool stopping() const { return m_hold.phase() == HoldSequence::Stopping; }
     bool waitsForIdle() const;                  // the last line does not end the job yet

@@ -5,7 +5,9 @@
 
 #include <QDockWidget>
 #include <QLayout>
+#include <QProgressDialog>
 #include <QSettings>
+#include <QThread>
 #include <QTimer>
 
 #include "../frmmain.h"
@@ -30,6 +32,10 @@ const char *const AXISCOLORS[] = { "#ff8577", "#7fd48b", "#7db8ff" };
 
 // The 3D view is drawn anew all the time, and with it the whole window
 const int VIEWFPS = 25;
+
+// And the thread that draws it also answers a click on Stop. This is more than the
+// picture can show of any real program
+const int VIEWLINES = 250000;
 
 const int BUTTONSIZE = 44;
 const int ICONSIZE = 28;
@@ -164,6 +170,51 @@ void frmMain::saveShopView()
     QSettings().setValue("General/shopView", isShopViewOpen());
 }
 
+// A thread writes the toolpath into m_viewParser meanwhile, and nothing may read it: not
+// the buttons and the painting of the 3D view, nor a status report. And the console is
+// closed, as nothing may move
+void frmMain::beginShopLoad(QProgressDialog &progress)
+{
+    if (isShopViewOpen()) {
+        m_codeDrawer->setViewParser(&m_noParser);
+        ui->glwVisualizer->setEnabled(false);
+        ui->fraConsole->setEnabled(false);
+        // It would close when the last line was read, and arcs take much longer after that
+        progress.setAutoReset(false);
+    }
+    m_shop->programLoading();
+}
+
+// Stop has to work all the time, whether or not there is a progress window
+void frmMain::waitForShopLoad(QProgressDialog &progress, const std::shared_ptr<std::atomic<bool>> &cancel,
+    const std::atomic_int &rowsLoaded)
+{
+    if (!isShopViewOpen()) return;
+
+    while (m_updateParserFuture.isRunning()) {
+        if (progress.isVisible()) progress.setValue(qMin(int(rowsLoaded), progress.maximum()));
+        qApp->processEvents();
+        if (progress.wasCanceled()) *cancel = true;
+        QThread::msleep(20);
+    }
+}
+
+void frmMain::endShopLoad()
+{
+    if (!isShopViewOpen()) return;
+
+    m_codeDrawer->setViewParser(&m_viewParser);
+    ui->glwVisualizer->setEnabled(true);
+    ui->fraConsole->setEnabled(true);
+}
+
+void frmMain::finishShopLoad()
+{
+    // Unless nothing is left of it
+    if (isShopViewOpen() && m_viewParser.getLineSegments()->count()) m_codeDrawer->usePrepared();
+    m_shop->programLoaded();
+}
+
 // Of the 3D view and the console. The settings keep the colors of the classic view: they
 // can be changed only there
 void frmMain::applyShopLook()
@@ -175,6 +226,7 @@ void frmMain::applyShopLook()
     m_codeDrawer->setColorZMovement(PATH);
     m_codeDrawer->setColorStart(OUTLINE);
     m_codeDrawer->setColorEnd(OUTLINE);
+    m_codeDrawer->setLineLimit(VIEWLINES);
     m_toolDrawer->setColor(QColor(TOOL));
     m_selectionDrawer->setColor(QColor(TOOL));
     m_machineBoundsDrawer->setPrimaryColor(QColor(GRID));
@@ -202,6 +254,7 @@ void frmMain::restoreClassicLook()
     m_codeDrawer->setColorZMovement(m_settings->colors("ToolpathZMovement"));
     m_codeDrawer->setColorStart(m_settings->colors("ToolpathStart"));
     m_codeDrawer->setColorEnd(m_settings->colors("ToolpathEnd"));
+    m_codeDrawer->setLineLimit(0);
     m_toolDrawer->setColor(m_settings->colors("Tool"));
     m_selectionDrawer->setColor(m_settings->colors("ToolpathHighlight"));
     m_machineBoundsDrawer->setPrimaryColor(m_settings->colors("GridPrimary"));

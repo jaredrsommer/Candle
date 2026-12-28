@@ -39,6 +39,14 @@ public:
     double simplifyPrecision() const;
     void setSimplifyPrecision(double simplifyPrecision);
 
+    // About how many lines are drawn at most, 0 for any number
+    void setLineLimit(int lines);
+
+    // Another thread may do the work of the next update() beforehand with prepare(), as long
+    // as nothing is drawn or set here. It counts if usePrepared() follows that update()
+    void prepare(GcodeViewParse *viewParser);
+    void usePrepared();
+
     bool geometryUpdated();
 
     QColor colorNormal() const;
@@ -113,6 +121,13 @@ private:
     QVector3D m_start;
     QVector3D m_end;
 
+    int m_lineLimit = 0;
+    QVector<VertexData> m_preparedLines;
+    QVector3D m_preparedStart;
+    QVector3D m_preparedEnd;
+    bool m_usePrepared = false;
+
+    void makeVectors(GcodeViewParse *viewParser, QVector<VertexData> &lines, QVector3D &start, QVector3D &end);
     bool prepareVectors();
     bool updateVectors();
     bool prepareRaster();

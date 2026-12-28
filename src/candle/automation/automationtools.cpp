@@ -27,6 +27,7 @@
 #include <QOpenGLWidget>
 #include <QPainter>
 #include <QPlainTextEdit>
+#include <QProgressBar>
 #include <QPointer>
 #include <QScreen>
 #include <QScrollBar>
@@ -522,6 +523,10 @@ QJsonArray AutomationTools::toolList() const
         path["type"] = "string";
         path["description"] = "Absolute path to a G-code file.";
         props["path"] = path;
+        QJsonObject wait;
+        wait["type"] = "boolean";
+        wait["description"] = "false: answer at once, and load while other tools go on (default true).";
+        props["wait"] = wait;
         tools.append(toolDesc("file_load",
             "Load a G-code file into the program editor and visualizer.", props,
             QStringList() << "path"));
@@ -917,6 +922,10 @@ void AutomationTools::call(const QString &tool, const QJsonObject &args, ResultC
             return;
         }
         if (action == "resume") {
+            if (!m_main->m_shop->takesRuntimeCommand("~")) {
+                done(textContent("Not now: a stop is under way or a file is being opened."), true);
+                return;
+            }
             m_main->m_currentConnection->send("~");
             done(textContent("Resume sent."), false);
             return;
@@ -940,6 +949,11 @@ void AutomationTools::call(const QString &tool, const QJsonObject &args, ResultC
         else if (action == "reset") button = m_main->ui->cmdFileReset;
         else {
             done(textContent("Unknown action (use start/pause/resume/abort/reset)."), true);
+            return;
+        }
+
+        if (m_main->m_shop->isOpeningFile() && action != "abort") {
+            done(textContent("Not now: a file is being opened."), true);
             return;
         }
 
@@ -1006,7 +1020,17 @@ void AutomationTools::call(const QString &tool, const QJsonObject &args, ResultC
             done(textContent("File not found: " + path), true);
             return;
         }
-        m_main->loadFile(info.absoluteFilePath());
+        if (!m_main->m_shop->takesFile()) {
+            done(textContent("Not now: a job is running or a file is being opened."), true);
+            return;
+        }
+        const QString file = info.absoluteFilePath();
+        if (!args.value("wait").toBool(true)) {
+            QTimer::singleShot(0, m_main, [this, file]() { m_main->loadFile(file); });
+            done(textContent("Opening. See 'loading' of shop_state."), false);
+            return;
+        }
+        m_main->loadFile(file);
         done(textContent(jsonCompact(programSummaryObject())), false);
         return;
     }
@@ -1194,6 +1218,9 @@ void AutomationTools::call(const QString &tool, const QJsonObject &args, ResultC
                 node["value"] = s->value();
             } else if (QSlider *sl = qobject_cast<QSlider*>(w)) {
                 node["value"] = sl->value();
+            } else if (QProgressBar *p = qobject_cast<QProgressBar*>(w)) {
+                node["value"] = p->value();
+                node["maximum"] = p->maximum();
             }
 
             if (!w->isEnabled()) node["enabled"] = false;

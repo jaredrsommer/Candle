@@ -948,7 +948,7 @@ void frmMain::on_cmdFileOpen_clicked()
 
 void frmMain::on_cmdFileSend_clicked()
 {
-    if (m_currentModel->rowCount() == 1) return;
+    if (m_shop->isOpeningFile() || m_currentModel->rowCount() == 1) return;
 
     on_cmdFileReset_clicked();
 
@@ -1010,6 +1010,8 @@ void frmMain::on_cmdFileAbort_clicked()
 
 void frmMain::on_cmdFileReset_clicked()
 {
+    if (m_shop->isOpeningFile()) return;
+
     m_fileCommandIndex = 0;
     m_fileProcessedCommandIndex = 0;
     m_lastDrawnLineIndex = 0;
@@ -3173,7 +3175,7 @@ void frmMain::onActRecentFileTriggered()
 
 void frmMain::on_cmdFileSendFromLine_clicked()
 {
-    if (m_currentModel->rowCount() == 1) return;
+    if (m_shop->isOpeningFile() || m_currentModel->rowCount() == 1) return;
 
     //Line to start from
     int commandIndex = ui->tblProgram->currentIndex().row();
@@ -4629,7 +4631,7 @@ frmMain::SendCommandResult frmMain::sendCommand(QString command, int tableIndex,
     if (m_shop->stops() != stops) return SendDone;      // Stopped while the script waited
 
     // Check evaluated command
-    if (command.isEmpty()) return SendEmpty;
+    if (command.isEmpty() || !m_shop->takesCommand(command)) return SendEmpty;
 
     // Place to queue if command buffer is full
     if ((bufferLength() + command.length() + 1) > BUFFERLENGTH) {
@@ -4937,6 +4939,8 @@ void frmMain::storeOffsetsVars(QString response)
 
 void frmMain::loadFile(QString fileName)
 {
+    if (!m_shop->takesFile()) return;
+
     {
         QFile file(fileName);
 
@@ -5026,6 +5030,8 @@ void frmMain::loadFile(QString fileName)
 
 void frmMain::loadFile(const QList<QString> &data)
 {
+    if (!m_shop->takesFile()) return;
+
     QSharedPointer<LoadSource> lines(new LoadSource);
     lines->list = data;
 
@@ -5084,7 +5090,7 @@ GcodeParser *frmMain::beginProgramLoad(QProgressDialog &progress, QByteArray &he
 
     // Stop has to work in the shop view, which disables everything else meanwhile
     progress.setWindowModality(isShopViewOpen() ? Qt::NonModal : Qt::WindowModal);
-    m_shop->programLoading();
+    beginShopLoad(progress);
     progress.setFixedSize(progress.sizeHint());
     if (lineCount > PROGRESSMINLINES) {
         progress.show();
@@ -5096,6 +5102,7 @@ GcodeParser *frmMain::beginProgramLoad(QProgressDialog &progress, QByteArray &he
 
 void frmMain::finishProgramLoad(const QByteArray &headerState)
 {
+    endShopLoad();
     m_programModel.insertRow(m_programModel.rowCount());
     m_programLoading = false;
 
@@ -5120,7 +5127,7 @@ void frmMain::finishProgramLoad(const QByteArray &headerState)
 
     resetHeightmap();
     updateControlsState();
-    m_shop->programLoaded();
+    finishShopLoad();
 }
 
 void frmMain::loadFileLines(QSharedPointer<LoadSource> lines, int lineCount)
@@ -5139,7 +5146,8 @@ void frmMain::loadFileLines(QSharedPointer<LoadSource> lines, int lineCount)
 
     // Publish as the parser-update future so any other parser user waits
     // for the load via ensureParserUpdateNotRunning().
-    m_updateParserFuture = QtConcurrent::run([this, lines, lineCount, lazy, gp, cancel, &rowsLoaded] {
+    const bool shop = isShopViewOpen();
+    m_updateParserFuture = QtConcurrent::run([this, lines, lineCount, lazy, gp, cancel, shop, &rowsLoaded] {
         struct ParsedLine {
             QString trimmed;
             QList<QByteArray> args;
@@ -5237,12 +5245,14 @@ void frmMain::loadFileLines(QSharedPointer<LoadSource> lines, int lineCount)
         // pattern as background parser updates).
         m_viewParser.updateFromParser(gp, m_settings->arcPrecision(), m_settings->arcDegreeMode(),
             [cancel]() { return cancel->load(std::memory_order_relaxed); });
+        if (shop) m_codeDrawer->prepare(&m_viewParser);
 
         QtConcurrent::run([gp] { delete gp; });
 
         return i;
     });
 
+    waitForShopLoad(progress, cancel, rowsLoaded);
     while (m_updateParserFuture.isRunning()) {
         QThread::msleep(20);
         if (progress.isVisible()) {
@@ -5304,9 +5314,22 @@ void frmMain::loadFileLinesStream(std::function<bool(QString &, int &, int &)> n
                 break;
         }
     }
+
+    auto cancel = std::make_shared<std::atomic<bool>>(progress.wasCanceled());
+    if (isShopViewOpen()) {
+        std::atomic_int rowsLoaded(i);
+        m_updateParserFuture = QtConcurrent::run([=] {
+            m_viewParser.updateFromParser(gp, m_settings->arcPrecision(), m_settings->arcDegreeMode(),
+                [cancel] { return cancel->load(); });
+            m_codeDrawer->prepare(&m_viewParser);
+            return i;
+        });
+        waitForShopLoad(progress, cancel, rowsLoaded);
+    }
     progress.close();
 
-    m_viewParser.updateFromParser(gp, m_settings->arcPrecision(), m_settings->arcDegreeMode());
+    if (!isShopViewOpen())
+        m_viewParser.updateFromParser(gp, m_settings->arcPrecision(), m_settings->arcDegreeMode());
 
     QtConcurrent::run([=] { delete gp; });
 
