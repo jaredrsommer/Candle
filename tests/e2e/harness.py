@@ -17,6 +17,7 @@ CANDLE_E2E_ALLOW_STALE=1. Other programs are not checked.
 
 import collections
 import ctypes
+import http.client
 import json
 import os
 import re
@@ -430,8 +431,8 @@ class Candle:
                 try:
                     with self._http.open(self._url + "/health", timeout=5) as reply:
                         pid = json.load(reply)["pid"]
-                except (OSError, ValueError):
-                    return None
+                except (OSError, ValueError, http.client.HTTPException):
+                    return None     # or another program that has the port
                 return "ours" if pid == self._candle.pid else "taken"
 
             if self.wait(answered, 30, "Candle's automation server") == "ours":

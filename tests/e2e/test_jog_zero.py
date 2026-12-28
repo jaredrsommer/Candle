@@ -49,6 +49,14 @@ class JogTest(ShopTest):
         time.sleep(0.2)
         candle.wait(lambda: candle.state()["device"] == "Idle", what="a report")
 
+    def busy(self, candle):
+        """The controller reads no further line until go_on(), however long that takes."""
+        candle.sim({"speed": 0})
+        candle.tool("gcode_send", command="G4 P0.1", waitMs=0)
+
+    def go_on(self, candle):
+        candle.sim({"speed": REAL})
+
     def push(self, candle, **direction):
         candle.shop("jogStart", **direction)
 
@@ -240,20 +248,21 @@ class Hold(JogTest):
     def test_let_go_before_the_controller_read_the_jog(self):
         # one jog cancel overtakes the line
         candle = self.ready()
-        candle.tool("gcode_send", command="G4 P1", waitMs=0)
+        self.busy(candle)
         self.push(candle, x=1)
         candle.wait(lambda: self.jogs(candle), what="the jog line")
         self.assertEqual(self.sim_state(candle), "Idle")
         cancels = self.cancels(candle)
         self.let_go(candle)
         self.assertCancelled(candle, cancels)
+        self.go_on(candle)
         candle.wait(lambda: self.at(candle, "X") > 150, 3, "the jog to be read")
         self.assertAtRest(candle, 1)
         self.assertLess(self.at(candle, "X"), 180)
 
     def full(self, candle):
-        """The controller has no room for another line, for some seconds."""
-        candle.tool("gcode_send", command="G4 P3", waitMs=0)
+        """The controller has no room for another line until go_on()."""
+        self.busy(candle)
         for _ in range(4):
             candle.tool("gcode_send", command="G4 P0.01 (" + 40 * "x" + ")", waitMs=0)
 
@@ -265,7 +274,8 @@ class Hold(JogTest):
                 self.push(candle, x=1)
                 self.assertEqual(self.jogs(candle), [])
                 self.let_go(candle)
-                time.sleep(3.5)
+                self.go_on(candle)
+                time.sleep(1)
                 self.assertAtRest(candle, 0)
                 self.assertPos(self.mpos(candle), (150, 100, -40))
 
@@ -274,7 +284,8 @@ class Hold(JogTest):
         candle = self.ready()
         self.full(candle)
         self.push(candle, x=1)
-        candle.wait(lambda: self.jogs(candle), 6, what="the jog line")
+        self.go_on(candle)
+        candle.wait(lambda: self.jogs(candle), what="the jog line")
         self.let_go(candle)
         self.assertAtRest(candle, 1)
 
@@ -292,10 +303,11 @@ class Hold(JogTest):
         # as while a message box is open. Then the controller asks for them itself
         candle = self.ready(settings={"queryStateTime": 4000})
         time.sleep(4.5)                             # a report of now
-        candle.tool("gcode_send", command="G4 P1", waitMs=0)
+        self.busy(candle)
         self.push(candle, x=1)
         candle.wait(lambda: self.jogs(candle), what="the jog line")
         self.let_go(candle)
+        self.go_on(candle)
         candle.wait(lambda: self.at(candle, "X") > 150, 3, "the jog to be read")
         candle.wait(lambda: self.sim_state(candle) == "Idle", 2, "the jog to end")
 
@@ -305,7 +317,7 @@ class Hold(JogTest):
                 with self.subTest(unread=unread, end=end):
                     candle = self.ready()
                     if unread:
-                        candle.tool("gcode_send", command="G4 P1", waitMs=0)
+                        self.busy(candle)
                         self.push(candle, x=1)
                         candle.wait(lambda: self.jogs(candle), what="the jog line")
                     else:
@@ -317,6 +329,7 @@ class Hold(JogTest):
                     # and again until a report can be read
                     candle.wait(lambda: self.cancels(candle) > cancels + 5, 2, "more of them")
                     if unread:
+                        self.go_on(candle)
                         candle.wait(lambda: self.at(candle, "X") > 150, 3, "the jog to be read")
                     self.assertAtRest(candle, 1)
                     self.assertLess(self.at(candle, "X"), 200)
@@ -333,7 +346,7 @@ class Hold(JogTest):
                 if queued:
                     self.full(candle)
                 else:
-                    candle.tool("gcode_send", command="G4 P1", waitMs=0)
+                    self.busy(candle)
                 self.push(candle, x=1)
                 if not queued:
                     candle.wait(lambda: self.jogs(candle), what="the jog line")
@@ -342,7 +355,8 @@ class Hold(JogTest):
                 candle.shop("home")
                 self.assertNotEqual(candle.shop_state()["screen"], "Homing")
                 self.let_go(candle)
-                time.sleep(3.5 if queued else 1.2)
+                self.go_on(candle)
+                time.sleep(1)
                 self.assertAtRest(candle, 0 if queued else 1)
                 self.assertLess(self.at(candle, "X"), 180)
                 self.assertEqual(candle.received().count("$H"), homings)
@@ -351,12 +365,13 @@ class Hold(JogTest):
 
     def test_no_job_starts_behind_a_jog(self):
         candle = self.ready()
-        candle.tool("gcode_send", command="G4 P1", waitMs=0)
+        self.busy(candle)
         self.push(candle, x=1)
         candle.shop("start")
         self.assertEqual(candle.state()["sender"], "Stopped")
         self.let_go(candle)
-        time.sleep(1.2)
+        self.go_on(candle)
+        time.sleep(1)
         self.assertAtRest(candle, 1)
         self.assertEqual(candle.program_lines(also=(re.compile(r"\$J.*|G4.*|G53.*"),)), [])
 
@@ -406,9 +421,12 @@ class Hold(JogTest):
 class Waiting(JogTest):
     """A press while the jog before is still ending."""
 
-    def ending(self, candle, seconds=1, **press):
-        """Let go of X+ before the controller has read it, and push again."""
-        candle.tool("gcode_send", command=f"G4 P{seconds}", waitMs=0)
+    def ending(self, candle, **press):
+        """Let go of X+ before the controller has read it, and push again.
+
+        It reads it after go_on(), so until then the new press cannot be sent.
+        """
+        self.busy(candle)
         self.push(candle, x=1)
         candle.wait(lambda: self.jogs(candle), what="the jog line")
         self.let_go(candle)
@@ -418,6 +436,7 @@ class Waiting(JogTest):
     def test_goes_out_when_the_old_one_is_over(self):
         candle = self.ready()
         self.ending(candle, y=1)
+        self.go_on(candle)
         candle.wait(lambda: len(self.jogs(candle)) == 2, what="the new jog")
         self.assertRegex(self.jogs(candle)[1], r"G91Y\d")
         candle.wait(lambda: self.at(candle, "Y") > 102, what="the new jog to go on")
@@ -430,18 +449,20 @@ class Waiting(JogTest):
 
     def test_a_step_waits_as_well(self):
         candle = self.ready()
-        candle.tool("gcode_send", command="G4 P1", waitMs=0)
+        self.busy(candle)
         self.push(candle, x=1)
         self.let_go(candle)
         candle.shop("setStep", value=1)
         self.push(candle, y=1)
+        self.go_on(candle)
         candle.wait(lambda: abs(self.at(candle, "Y") - 101) < 1e-6, what="the step")
 
     def test_let_go_before(self):
         candle = self.ready()
         self.ending(candle, y=1)
         self.let_go(candle)
-        time.sleep(1.2)
+        self.go_on(candle)
+        time.sleep(1)
         self.assertAtRest(candle, 1)
         self.assertEqual(self.at(candle, "Y"), 100)
 
@@ -465,6 +486,8 @@ class Waiting(JogTest):
                 candle = self.ready()
                 self.ending(candle, y=1)
                 end(candle)
+                self.assertEqual(len(self.jogs(candle)), 1)     # it was still waiting then
+                self.go_on(candle)
                 time.sleep(1.5)
                 candle.wait(lambda: candle.shop_state()["screen"] in ("Ready", "Stopped"), 20,
                             "the machine to be ready")
@@ -473,7 +496,6 @@ class Waiting(JogTest):
                 self.let_go(candle)
                 self.assertAtRest(candle, 1)
                 self.assertJogs(candle)
-
 
     def test_ended_by_homing(self):
         candle = self.ready()
@@ -630,12 +652,13 @@ class Ended(JogTest):
             with self.subTest(unread=unread):
                 candle = self.ready()
                 if unread:
-                    candle.tool("gcode_send", command="G4 P0.5", waitMs=0)
+                    self.busy(candle)
                     self.push(candle, x=1)
                     candle.wait(lambda: self.jogs(candle), what="the jog line")
                 else:
                     self.held(candle, x=1)
                 candle.trigger("actFileExit")
+                self.go_on(candle)
                 candle._candle.wait(10)
                 time.sleep(1)                       # the G4 is over
                 self.assertEqual(self.sim_state(candle), "Idle")
@@ -665,9 +688,10 @@ class Zero(JogTest):
 
     def test_not_while_another_system_is_being_chosen(self):
         candle = self.ready()
-        candle.tool("gcode_send", command="G4 P0.5", waitMs=0)
+        self.busy(candle)
         candle.tool("gcode_send", command="G55", waitMs=0)
         candle.shop("zero", axes="X0")
+        self.go_on(candle)
         time.sleep(1)
         self.assertFalse([l for l in candle.received() if l.startswith("G10 L20")])
 
