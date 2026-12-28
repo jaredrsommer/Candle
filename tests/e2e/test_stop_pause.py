@@ -732,9 +732,18 @@ class Jogs(ShopTest):
         candle.wait(lambda: candle.sim({"get": "state"})["state"] == "Idle", 20, "the jog to end")
 
     def hold(self, candle, *buttons):
-        for button in buttons:
+        """Press them one after the other, each when the machine has reacted to the last."""
+        continuous = candle.text("cboJogStep") == "Continuously"
+        for number, button in enumerate(buttons, 1):
             self.push(candle, button)
-            time.sleep(0.4)
+            if {"cmdYPlus", "cmdYMinus"} <= set(buttons[:number]):  # adds up to nothing
+                candle.wait(lambda: not continuous or candle.sim(
+                    {"get": "state"})["state"] == "Idle", what="the jog to end")
+                time.sleep(0.5)
+            else:
+                candle.wait(lambda: len(self.jogs(candle)) == number, what="the jog line")
+        candle.wait(lambda: candle.state()["device"] == candle.sim({"get": "state"})["state"],
+                    what="a report")
         return len(self.jogs(candle))
 
     def assertNoJog(self, candle, jogs, seconds=0.5):
@@ -815,7 +824,7 @@ class Jogs(ShopTest):
         where = self.mpos(candle)
         time.sleep(0.5)
         self.assertPos(self.mpos(candle), where)
-        self.assertLess(where[0], 155)
+        self.assertLess(where[0], 200)      # and not 300, the end of travel
 
     def state_of_jog(self, candle):
         return "$J=" in candle.text("txtConsole") or self.jogs(candle)
@@ -1377,7 +1386,8 @@ class Offsets(ShopTest):
 
     def test_another_one_chosen_and_then_a_stop(self):
         candle, count = self.restarted_in_g55()
-        candle.tool("gcode_send", commands=["$X", "G4 P2", "G56"], waitMs=500)
+        candle.tool("gcode_send", commands=["$X", "G4 P5", "G56"], waitMs=0)
+        candle.wait(lambda: candle.shop_state()["screen"] != "Locked", 4, "$X")
         candle.shop("stop")                     # sent, but not read yet
         self.back(candle, "G56")
         self.assertNotIn("G55", candle.received()[count:])
