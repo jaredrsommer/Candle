@@ -6281,12 +6281,10 @@ QVector<LineSegment> frmMain::subdivideSegment(LineSegment &segment)
 
 void frmMain::jogStep()
 {
-    if (!m_shop->takesJogStep()) return;
-
     if (ui->cboJogStep->currentText().toDouble() != 0) {
         QVector4D vec = m_jogVector * ui->cboJogStep->currentText().toDouble();
 
-        if (vec.length()) {
+        if (vec.length() && m_shop->mayJog(m_jogVector)) {
             if (m_settings->axisAEnabled()) {
                 sendCommand(QString("$J=%1G91X%2Y%3Z%4A%5F%6")
                     .arg(m_settings->units() ? "G20" : "G21")
@@ -6320,11 +6318,11 @@ void frmMain::jogContinuous()
             stops = m_shop->jogStops();
             v = QVector4D();
         }
-        if (m_shop->isJogEnding()) return;
 
         if (m_jogVector != v) {
             // Store jog vector before block
             QVector4D j = m_jogVector;
+            const bool owned = m_shop->ownsJog();
 
             if (v.length())
             {
@@ -6341,7 +6339,7 @@ void frmMain::jogContinuous()
 
                 // Stopped meanwhile: do not start the next jog
                 if (stops != m_shop->jogStops()) return;
-                if (m_shop->ownsJog()) j = m_jogVector;     // or released
+                if (owned) j = m_jogVector;     // or released
             }
 
             // Bounds
@@ -6370,6 +6368,8 @@ void frmMain::jogContinuous()
             vec.setW(j.w() * 360.0);
 
             if (vec.length()) {
+                if (!m_shop->mayJog(j)) return;     // asks again at the next report
+
                 if (m_settings->axisAEnabled()) {
                     sendCommand(QString("$J=%1G91X%2Y%3Z%4A%5F%6")
                         .arg(m_settings->units() ? "G20" : "G21")

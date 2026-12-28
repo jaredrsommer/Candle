@@ -15,6 +15,7 @@
 #include "shopstate.h"
 
 class QAbstractButton;
+class QKeyEvent;
 class QScriptEngine;
 class QWindow;
 class frmMain;
@@ -51,10 +52,8 @@ public:
     bool jobEnded() const { return jobEnded(m_stops); }
     bool jobEnded(int stops) const;             // since stops() was that
 
-    // Hooks for jogging. While the controller owns the jog buttons, the jog vector
-    // is what the buttons pressed since the last stop add up to, and nothing else
-    bool takesJogStep() const { return !m_ownsJog || m_sendingStep; }
-    bool isJogEnding() const { return m_jogEnding; }    // the next one has to wait
+    // Hooks for jogging
+    bool mayJog(const QVector4D &direction) const;      // asked right before a $J is sent
     bool ownsJog() const { return m_ownsJog; }
     int jogStops() const { return m_jogStops; }         // counts what ends a jog
 
@@ -106,7 +105,9 @@ private:
     void cutOff();
     void ownJog();
     void disownJog();
+    void keyChanged(const QKeyEvent *event);
     void jogButtonChanged(QAbstractButton *button, bool pressed);
+    QVector4D heldDirection() const;
     void jogStep();
     void endJog();
     void releaseJogButtons();
@@ -166,15 +167,18 @@ private:
     QSet<QObject*> m_heldButtons;               // down now
     QSet<QObject*> m_jogButtons;                // and pressed since the last stop
     bool m_ownsJog = false;
-    bool m_sendingStep = false;
     bool m_stepWaits = false;                   // pressed while a jog was ending
     bool m_jogEnding = false;
     int m_jogStops = 0;
     int m_mouseStops = 0;                       // m_jogStops at the last mouse press
-    ulong m_keyTime = 0;                        // of the key event that is handled, or 0
-    ulong m_releaseTime = 0;                    // the same for the last button released
-    QObject *m_releasedButton = nullptr;
-    bool m_releasedJog = false;                 // it was one of m_jogButtons
+    QHash<quint32, quint32> m_keyUps;           // when each key went up last
+    bool m_byKey = false;                       // the last input was a key, not the mouse
+    bool m_freshKey = false;                    // and it was not down already
+    quint32 m_keyUp = 0;                        // when that one went up last
+    qint64 m_focusTime;                         // when the window got the keyboard
+    bool m_mayBeDown = false;                   // a key or mouse button whose button is up
+    QObject *m_releasedButton = nullptr;        // the last one of m_jogButtons a key let go
+    quint32 m_releasedTime = 0;
     QList<QPointer<QScriptEngine>> m_engines;
     QList<QPointer<QScriptEngine>> m_stoppedEngines;
     bool m_resetAfterJog = false;

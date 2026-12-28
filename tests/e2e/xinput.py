@@ -74,10 +74,11 @@ class XInput:
         self.x.XFree(children)
         return best[1:]
 
-    def focus(self):
-        """Give the keyboard to Candle's main window."""
+    def focus(self, settle=0.8):
+        """Give the keyboard to Candle's main window, which ignores jog keys at first."""
         self.window = self.window or self._main_window()[0]
         self._focus(self.window)
+        time.sleep(settle)
 
     def focus_elsewhere(self):
         """Give the keyboard to a window of another program: this one."""
@@ -100,14 +101,17 @@ class XInput:
         self.x.XAutoRepeatOff(self.display)
         self._sync()
 
-    def repeat(self, name, gap):
-        """What the X server sends when a held key repeats: up and down with one time.
+    def repeat(self, name, gap, up=0, down_only=False):
+        """What the X server sends when a held key repeats: up and down with one time,
+        or with "up" milliseconds between the two times.
 
         With a gap between them, as on a busy computer. Call no_repeats() before
         the key goes down, or the server's own pairs get mixed with these.
         """
         self.repeats = getattr(self, "repeats", 1000) + 1000
-        for kind, mask in ((3, 2), (2, 1)):         # KeyRelease, KeyPress
+        for kind, mask in ((3, 2), (2, 1))[down_only:]:     # KeyRelease, KeyPress
+            if kind == 2:
+                self.repeats += up
             event = _KeyEvent(kind, 0, 1, self.display, self.window, self.root.value, 0,
                               self.repeats, 1, 1, 1, 1, 16, KEYS[name], 1)     # 16: Num Lock
             union = ctypes.create_string_buffer(192)
@@ -117,8 +121,8 @@ class XInput:
             self._sync()
             time.sleep(gap)
 
-    def button(self, down):
-        self.xtst.XTestFakeButtonEvent(self.display, 1, int(down), 0)
+    def button(self, down, number=1):
+        self.xtst.XTestFakeButtonEvent(self.display, number, int(down), 0)
         self._sync()
 
     def point(self, name, dx=0, corner=None):

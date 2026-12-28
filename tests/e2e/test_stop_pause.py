@@ -886,6 +886,114 @@ class Jogs(ShopTest):
                 self.x.key("KP_6", False)
                 self.assertFreshPressJogs(candle, jogs)
 
+    def test_a_held_key_after_the_window_lost_the_keyboard(self):
+        for mode, stop in ((self.CONTINUOUS, True), (self.CONTINUOUS, False),
+                           (self.STEP, True), (self.STEP, False)):
+            with self.subTest(mode=mode, stop=stop):
+                candle = self.jogging(mode, keys=True)
+                self.x.no_repeats()
+                jogs = self.hold(candle, "cmdXPlus")
+                if stop:
+                    candle.shop("stop")
+                    self.screen(candle, "Stopped")
+                self.x.focus_elsewhere()
+                time.sleep(0.5)
+                self.at_rest(candle)
+                self.x.focus()
+                for gap in (0.3, 0.01, 1, 0.3):     # Qt takes most of these for real
+                    self.x.repeat("KP_6", gap)
+                    self.assertNoJog(candle, jogs)
+                self.x.key("KP_6", False)
+                self.assertNoJog(candle, jogs)
+                self.assertFreshPressJogs(candle, jogs, "cmdXPlus", r"X\d\S*Y0\.000")
+
+    def test_a_held_key_after_deactivation(self):
+        candle = self.jogging(self.CONTINUOUS, keys=True)
+        self.x.no_repeats()
+        jogs = self.hold(candle, "cmdXPlus")
+        candle.shop("stop")
+        self.screen(candle, "Stopped")
+        candle.shop("deactivate")
+        for gap in (0.3, 0.01, 0.3):
+            self.x.repeat("KP_6", gap)
+            self.assertNoJog(candle, jogs)
+        self.x.key("KP_6", False)
+        self.assertFreshPressJogs(candle, jogs)     # as the classic view does it
+
+    def test_a_key_held_since_before_the_deactivation(self):
+        candle = self.jogging(self.CONTINUOUS, keys=True)
+        self.x.no_repeats()
+        jogs = self.hold(candle, "cmdXPlus")
+        candle.shop("deactivate")
+        self.x.focus_elsewhere()
+        time.sleep(0.5)
+        self.at_rest(candle)
+        self.x.focus()
+        for gap in (0.3, 0.01, 0.3):
+            self.x.repeat("KP_6", gap)
+            self.assertNoJog(candle, jogs)
+        self.x.key("KP_6", False)
+        self.assertFreshPressJogs(candle, jogs)
+
+    def test_a_key_that_is_down_when_the_window_gets_the_keyboard(self):
+        # its repeat may come without the key going up before, as on Windows
+        candle = self.jogging(self.CONTINUOUS, keys=True)
+        self.x.no_repeats()
+        self.x.focus_elsewhere()
+        time.sleep(0.3)
+        self.x.focus(settle=0.1)
+        self.x.repeat("KP_6", 0.3, down_only=True)
+        self.assertNoJog(candle, 0, 1)
+        self.x.key("KP_6", True)
+        self.x.key("KP_6", False)
+        time.sleep(0.5)
+        self.assertFreshPressJogs(candle, len(self.jogs(candle)), "cmdXPlus", r"X\d\S*Y0\.000")
+
+    def test_a_key_that_was_up_too_shortly(self):
+        candle = self.jogging(self.CONTINUOUS, keys=True)
+        self.x.no_repeats()
+        jogs = self.hold(candle, "cmdXPlus")
+        candle.shop("stop")
+        self.screen(candle, "Stopped")
+        self.x.repeat("KP_6", 0.3, up=5)
+        self.assertNoJog(candle, jogs)
+        self.x.repeat("KP_6", 0.3, up=60)       # nobody types faster
+        candle.wait(lambda: len(self.jogs(candle)) == jogs + 1, what="the jog")
+
+    def right_click(self):
+        self.x.button(True, 3)
+        self.x.button(False, 3)
+        time.sleep(0.3)
+
+    def test_a_right_click_after_a_stop_is_no_fresh_press(self):
+        candle = self.jogging(self.CONTINUOUS)
+        self.x.point("cmdXPlus")
+        self.x.button(True)
+        candle.wait(lambda: self.jogs(candle), what="the jog")
+        candle.shop("stop")
+        self.screen(candle, "Stopped")
+        self.right_click()
+        self.x.point("cmdXPlus", dx=300)
+        time.sleep(0.3)
+        self.x.point("cmdXPlus")
+        self.assertNoJog(candle, 1)
+        self.x.button(False)
+        self.x.button(True)
+        candle.wait(lambda: len(self.jogs(candle)) == 2, what="the next jog")
+        self.x.button(False)
+
+    def test_a_right_click_does_not_let_go(self):
+        candle = self.jogging(self.CONTINUOUS)
+        self.x.point("cmdXPlus")
+        self.x.button(True)
+        candle.wait(lambda: self.jogs(candle), what="the jog")
+        self.right_click()
+        candle.shop("deactivate")
+        time.sleep(0.5)
+        self.x.button(False)
+        self.at_rest(candle)
+        self.assertNoJog(candle, 1)
+
     # --- a release that never comes
 
     def missed(self, mode, lose, back):
@@ -988,6 +1096,30 @@ class Jogs(ShopTest):
                 self.assertNoJog(candle, jogs)
                 candle.release("cmdYPlus")
                 self.assertFreshPressJogs(candle, jogs)
+
+    def test_deactivated_while_it_changes_direction(self):
+        for held in (False, True):
+            with self.subTest(held=held):
+                candle = self.jogging(self.CONTINUOUS)
+                jogs = self.hold(candle, "cmdXPlus")
+                cancels = self.bytes(candle).count(JOG_CANCEL)
+                candle.sim({"lag": 0.5})        # Candle waits that long for the jog to end
+                candle.release("cmdXPlus")
+                candle.press("cmdYPlus")
+                candle.wait(lambda: self.bytes(candle).count(JOG_CANCEL) > cancels,
+                            what="the cancel")
+                if not held:
+                    candle.release("cmdYPlus")
+                candle.shop("deactivate")
+                time.sleep(1)
+                candle.sim({"lag": 0})
+                if held:
+                    candle.wait(lambda: len(self.jogs(candle)) == jogs + 1, what="the jog")
+                    self.assertRegex(self.jogs(candle)[jogs], r"X0\.000Y\d")
+                    candle.release("cmdYPlus")
+                    self.at_rest(candle)
+                    jogs += 1
+                self.assertNoJog(candle, jogs, 1)
 
     def test_the_classic_view_is_left_as_it_was(self):
         # its own Stop and a release start a jog the other way; not decided yet
