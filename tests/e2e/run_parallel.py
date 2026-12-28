@@ -43,7 +43,11 @@ def run(name):
         output = done.stdout
     except subprocess.TimeoutExpired as e:
         good, skipped = False, False
-        output = f"{e.stdout or ''}\nstill running after {TIMEOUT} s"
+        # bytes, even though text was asked for
+        output = e.stdout or ""
+        if isinstance(output, bytes):
+            output = output.decode(errors="replace")
+        output += f"\nstill running after {TIMEOUT} s"
     return name, "skipped" if good and skipped else "ok" if good else "FAILED", \
         time.monotonic() - start, output
 
