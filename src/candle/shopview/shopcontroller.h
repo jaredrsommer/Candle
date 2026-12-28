@@ -4,15 +4,19 @@
 #define SHOPCONTROLLER_H
 
 #include <QElapsedTimer>
+#include <QHash>
 #include <QObject>
 #include <QPointer>
 #include <QSet>
 #include <QTimer>
+#include <QVector4D>
 
 #include "holdsequence.h"
 #include "shopstate.h"
 
+class QAbstractButton;
 class QScriptEngine;
+class QWindow;
 class frmMain;
 
 // The shop view's logic, without the view: stops, pauses, homes and starts,
@@ -46,7 +50,13 @@ public:
     int stops() const { return m_stops; }
     bool jobEnded() const { return jobEnded(m_stops); }
     bool jobEnded(int stops) const;             // since stops() was that
-    bool jogStopped() const { return m_jogStopped; }    // until its buttons are released
+
+    // Hooks for jogging. While the controller owns the jog buttons, the jog vector
+    // is what the buttons pressed since the last stop add up to, and nothing else
+    bool takesJogStep() const { return !m_ownsJog || m_sendingStep; }
+    bool isJogEnding() const { return m_jogEnding; }    // the next one has to wait
+    bool ownsJog() const { return m_ownsJog; }
+    int jogStops() const { return m_jogStops; }         // counts what ends a jog
 
     // Hooks for scripts
     void addScriptEngine(QScriptEngine *engine);
@@ -72,6 +82,7 @@ protected:
 private slots:
     void onTimer();
     void onSenderStateChanged(int state);
+    void onFocusWindowChanged(QWindow *window);
     void notify();
 
 private:
@@ -90,8 +101,16 @@ private:
     void sendRequest();
     void continueSending();
     void restoreCoordinateSystem();
+    void keepChosenSystem();
     void endJob();
     void cutOff();
+    void ownJog();
+    void disownJog();
+    void jogButtonChanged(QAbstractButton *button, bool pressed);
+    void jogStep();
+    void endJog();
+    void releaseJogButtons();
+    void continueEndingJog();
     void addNotice(const QString &text);
 
     void forgetPosition();
@@ -143,8 +162,15 @@ private:
     // Stop and reset
     bool m_stopped = false;
     int m_stops = 0;
-    bool m_jogStopped = false;
-    QSet<QObject*> m_jogButtons;                // held down now
+    QHash<QObject*, QVector4D> m_jogDirections; // of the jog buttons
+    QSet<QObject*> m_heldButtons;               // down now
+    QSet<QObject*> m_jogButtons;                // and pressed since the last stop
+    bool m_ownsJog = false;
+    bool m_sendingStep = false;
+    bool m_stepWaits = false;                   // pressed while a jog was ending
+    bool m_jogEnding = false;
+    int m_jogStops = 0;
+    int m_mouseStops = 0;                       // m_jogStops at the last mouse press
     QList<QPointer<QScriptEngine>> m_engines;
     QList<QPointer<QScriptEngine>> m_stoppedEngines;
     bool m_filtering = false;

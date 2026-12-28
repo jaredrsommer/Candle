@@ -2,10 +2,13 @@
 
 #include "shopcontroller.h"
 
+#include <QAbstractButton>
 #include <QApplication>
 #include <QFileInfo>
+#include <QMouseEvent>
 #include <QRegularExpression>
 #include <QScriptEngine>
+#include <QWindow>
 
 #include "../frmmain.h"
 #include "../ui_frmmain.h"
@@ -36,6 +39,13 @@ bool mayMove(const QString &command)
 QString words(const QString &command)
 {
     return GcodePreprocessorUtils::removeComment(command).toUpper().remove(' ').remove('\t');
+}
+
+// The coordinate system a line selects, or nothing
+QString systemOf(const QString &words)
+{
+    static const QRegularExpression system("G5[4-9](?![\\d.])");
+    return system.match(words).captured(0);
 }
 
 bool startsSpindle(const QString &words)
@@ -72,9 +82,11 @@ void ShopController::setActive(bool active)
     if (active) {
         // The classic view goes on waiting for answers after an alarm
         if (m_alarm && !m_main->m_reseting) endJob();
+        ownJog();
         m_timer.start();
     } else {
         m_request = NoRequest;
+        disownJog();
     }
 
     notify();
@@ -222,6 +234,7 @@ void ShopController::resetSent()
     }
 
     if (m_active) cutOff();
+    keepChosenSystem();
     forgetOffsets(m_active || m_ownReset);
     m_hold.clear();
     m_held = false;
@@ -309,10 +322,43 @@ void ShopController::runtimeCommandSent(const QString &command)
     m_spindle = SpindleUnknown;
     m_moveAnswered = true;
     m_idleReports = 0;
+
+    // Chosen by somebody else: that one stays
+    if (!m_restoreSystem.isEmpty() && !systemOf(words(command)).isEmpty()) {
+        m_restoreSystem.clear();
+        m_restoreSent = false;
+        // Unless the reset swallows it
+        if (!m_main->m_resetCompleted) addNotice(tr("The coordinate system is G54 now. Check zero before starting."));
+    }
 }
 
 bool ShopController::eventFilter(QObject *obj, QEvent *event)
 {
+    if (m_ownsJog && m_jogDirections.contains(obj)) {
+        switch (event->type()) {
+        case QEvent::MouseButtonPress:
+        case QEvent::MouseButtonDblClick:
+            m_mouseStops = m_jogStops;
+            break;
+        case QEvent::MouseMove:
+            // Off the button and back on would press it again, which is no fresh
+            // press once its jog was stopped
+            if ((static_cast<QMouseEvent*>(event)->buttons() & Qt::LeftButton)
+                    && m_mouseStops != m_jogStops) return true;
+            break;
+        case QEvent::MouseButtonRelease:
+            m_heldButtons.remove(obj);
+            break;
+        case QEvent::EnabledChange:
+        case QEvent::Hide:
+            if (m_heldButtons.contains(obj) && (event->type() == QEvent::Hide
+                    || !static_cast<QWidget*>(obj)->isEnabled())) releaseJogButtons();
+            break;
+        default:
+            break;
+        }
+    }
+
     // A script that was running at a stop is over when its engine is idle. The
     // next one can only be started by an event, so this comes in time
     for (int i = m_stoppedEngines.count() - 1; i >= 0; i--) {
@@ -371,6 +417,8 @@ void ShopController::statusLine(const QString &line)
         }
     }
 
+    continueEndingJog();
+    if (!m_active) disownJog();
     restoreCoordinateSystem();
 }
 
@@ -378,7 +426,6 @@ void ShopController::answerLine(bool ok)
 {
     if (m_main->m_commands.isEmpty() || !m_main->m_resetCompleted) return;
 
-    static const QRegularExpression system("G(5[4-9])(?![\\d.])");
     static const QRegularExpression temporaryZero("G92(\\.[123])?(?!\\d)");
     static const QRegularExpression programEnd("M(0*2|30)(?!\\d)");
     static const QRegularExpression spindleOff("^[^(]*M0*(5|2|30)(?!\\d)");
@@ -426,14 +473,12 @@ void ShopController::answerLine(bool ok)
     if (!startsSpindle(command) && command.contains(spindleOff) && !m_rawLines) m_spindle = SpindleOff;
 
     // Read from the answered lines: the $G of once a second comes too late
-    if (command.contains("G5")) {
-        const QRegularExpressionMatch match = system.match(command);
-        if (match.hasMatch()) {
-            m_coordinateSystem = match.captured(0);
-            // Restored, or somebody chose another one meanwhile
-            m_restoreSystem.clear();
-            m_restoreSent = false;
-        }
+    const QString system = systemOf(command);
+    if (!system.isEmpty()) {
+        m_coordinateSystem = system;
+        // Restored, or somebody chose another one meanwhile
+        m_restoreSystem.clear();
+        m_restoreSent = false;
     }
     if (command.contains("G92")) {
         const QRegularExpressionMatch match = temporaryZero.match(command);
@@ -492,7 +537,10 @@ void ShopController::bannerLine()
 
     // What was sent since the last banner is gone, asked or not
     if (m_active) cutOff();
-    if (!m_main->m_reseting) forgetOffsets(m_active);
+    if (!m_main->m_reseting) {
+        keepChosenSystem();
+        forgetOffsets(m_active);
+    }
 
     if (!asked) {
         // A power failure, the reset button, or an alarm
@@ -580,14 +628,30 @@ void ShopController::restoreCoordinateSystem()
             || isHoming() || !m_main->m_resetCompleted || stopping()
             || m_main->m_senderState != frmMain::SenderStopped) return;
 
+    // Only after everything that was sent meanwhile: a line may select another
+    // one, and that one stays once it is answered
+    if (!m_main->m_commands.isEmpty() || !m_main->m_queue.isEmpty()) return;
+
     m_restoreSent = true;
     m_main->sendCommand(m_restoreSystem, -1, m_main->m_settings->showUICommands());
+}
+
+void ShopController::keepChosenSystem()
+{
+    if (m_restoreSystem.isEmpty()) return;
+
+    // Its answer will not be seen any more: restore that one instead
+    foreach (const CommandAttributes &ca, m_main->m_commands) {
+        const QString system = systemOf(words(ca.command));
+        if (!system.isEmpty()) m_restoreSystem = system;
+    }
 }
 
 void ShopController::endJob()
 {
     m_main->m_homing = false;
     if (!isSpindleOff()) m_spindle = SpindleOn;
+    keepChosenSystem();
     m_restoreSent = false;
     m_main->m_commands.clear();
     m_main->m_queue.clear();
@@ -603,10 +667,13 @@ void ShopController::endJob()
 void ShopController::cutOff()
 {
     m_stops++;
+    m_jogStops++;
 
-    // The buttons take away from the jog vector what they have added, so it
-    // has to stay as it is until they are released
-    m_jogStopped = !m_jogButtons.isEmpty();
+    // The jog ends with everything else
+    m_jogButtons.clear();
+    m_jogEnding = false;
+    m_stepWaits = false;
+    if (m_ownsJog) m_main->m_jogVector = QVector4D();
 
     // Scripts that wait for something, further up the stack
     foreach (const QPointer<QScriptEngine> &engine, m_engines) {
@@ -619,24 +686,135 @@ void ShopController::cutOff()
     }
 }
 
+// ---------------------------------------------------------------------------
+// Jog buttons
+// ---------------------------------------------------------------------------
+
 void ShopController::watchJogButtons()
 {
     const Ui::frmMain *ui = m_main->ui;
-    const QList<QAbstractButton*> buttons { ui->cmdXMinus, ui->cmdXPlus, ui->cmdYMinus, ui->cmdYPlus,
-        ui->cmdZMinus, ui->cmdZPlus, ui->cmdAMinus, ui->cmdAPlusX, ui->cmdAPlusY };
+    m_jogDirections = {
+        { ui->cmdXMinus, QVector4D(-1, 0, 0, 0) }, { ui->cmdXPlus, QVector4D(1, 0, 0, 0) },
+        { ui->cmdYMinus, QVector4D(0, -1, 0, 0) }, { ui->cmdYPlus, QVector4D(0, 1, 0, 0) },
+        { ui->cmdZMinus, QVector4D(0, 0, -1, 0) }, { ui->cmdZPlus, QVector4D(0, 0, 1, 0) },
+        { ui->cmdAMinus, QVector4D(0, 0, 0, -1) },
+        { ui->cmdAPlusX, QVector4D(0, 0, 0, 1) }, { ui->cmdAPlusY, QVector4D(0, 0, 0, 1) } };
 
-    // These come after frmMain's own handlers, and from keys as well. Opposite
-    // directions add up to nothing, so the jog vector does not tell
-    foreach (QAbstractButton *button, buttons) {
-        connect(button, &QAbstractButton::pressed, this, [=]() { m_jogButtons.insert(button); });
-        connect(button, &QAbstractButton::released, this, [=]() {
-            m_jogButtons.remove(button);
-            if (m_jogButtons.isEmpty() && m_jogStopped) {
-                m_jogStopped = false;
-                m_main->m_jogVector = QVector4D();
-            }
-        });
+    // These come after frmMain's own handlers, and from keys as well
+    foreach (QObject *object, m_jogDirections.keys()) {
+        QAbstractButton *button = static_cast<QAbstractButton*>(object);
+        connect(button, &QAbstractButton::pressed, this, [=]() { jogButtonChanged(button, true); });
+        connect(button, &QAbstractButton::released, this, [=]() { jogButtonChanged(button, false); });
+        button->installEventFilter(this);
     }
+    connect(ui->cmdStop, &QAbstractButton::clicked, this, &ShopController::endJog);
+
+    // From here on a key may go up without Candle being told
+    connect(qApp, &QGuiApplication::focusWindowChanged, this, &ShopController::onFocusWindowChanged);
+    connect(ui->chkKeyboardControl, &QAbstractButton::toggled, this, [=](bool checked) {
+        if (!checked) releaseJogButtons();
+    });
+}
+
+void ShopController::ownJog()
+{
+    if (m_ownsJog) return;
+
+    // A button that is down already has to be pressed again
+    m_ownsJog = true;
+    if (!m_main->m_jogVector.isNull()) endJog();
+}
+
+void ShopController::disownJog()
+{
+    // The classic view subtracts a button when it is released, so not before
+    // those are up that it would not have added
+    if (!m_ownsJog || !m_heldButtons.isEmpty() || m_jogEnding || stopping()) return;
+
+    m_ownsJog = false;
+    m_main->m_jogVector = QVector4D();
+}
+
+void ShopController::jogButtonChanged(QAbstractButton *button, bool pressed)
+{
+    if (pressed) m_heldButtons.insert(button); else m_heldButtons.remove(button);
+    if (!m_ownsJog) return;
+
+    bool changed;
+    if (pressed) {
+        // As in the classic view the buttons of the A axis have to be visible
+        changed = button->isEnabled() && (!m_jogDirections[button].w() || button->isVisible());
+        if (changed) m_jogButtons.insert(button);
+    } else {
+        changed = m_jogButtons.remove(button);
+    }
+
+    // Whatever frmMain's handler has made of it
+    QVector4D vector;
+    foreach (QObject *held, m_jogButtons) vector += m_jogDirections[held];
+    m_main->m_jogVector = vector;
+
+    if (changed) jogStep();
+    if (!m_active) disownJog();
+}
+
+void ShopController::jogStep()
+{
+    m_stepWaits = m_jogEnding;
+    if (m_jogEnding) return;
+
+    m_sendingStep = true;
+    m_main->jogStep();
+    m_sendingStep = false;
+}
+
+void ShopController::endJog()
+{
+    if (!m_ownsJog) return;
+
+    m_jogStops++;
+    m_jogButtons.clear();
+    m_main->m_jogVector = QVector4D();
+    m_stepWaits = false;
+
+    for (int i = m_main->m_queue.count() - 1; i >= 0; i--)
+        if (m_main->m_queue.at(i).command.startsWith("$J", Qt::CaseInsensitive)) m_main->m_queue.removeAt(i);
+
+    if (!isConnected() || !m_main->m_resetCompleted || stopping()) return;
+    m_jogEnding = true;
+    m_main->m_currentConnection->send("\x85");
+}
+
+void ShopController::releaseJogButtons()
+{
+    const bool jogging = !m_jogButtons.isEmpty();
+    if (!m_ownsJog) return;
+
+    // Or the next press of the same key would be taken for a repeated one
+    foreach (QObject *button, m_heldButtons) static_cast<QAbstractButton*>(button)->setDown(false);
+    m_heldButtons.clear();
+    if (jogging) endJog();
+}
+
+void ShopController::continueEndingJog()
+{
+    if (!m_jogEnding || stopping()) return;
+
+    // A jog cancel overtakes the lines that Grbl has not read yet
+    if (isJogPending() || m_deviceState == frmMain::DeviceJog) {
+        m_main->m_currentConnection->send("\x85");
+        return;
+    }
+
+    m_jogEnding = false;
+    if (m_stepWaits && !m_jogButtons.isEmpty()) jogStep();
+    m_stepWaits = false;
+}
+
+void ShopController::onFocusWindowChanged(QWindow *window)
+{
+    // Not when it comes back: the click that does it may be on a jog button
+    if (window != m_main->ui->cmdXPlus->window()->windowHandle()) releaseJogButtons();
 }
 
 void ShopController::addNotice(const QString &text)

@@ -6281,7 +6281,7 @@ QVector<LineSegment> frmMain::subdivideSegment(LineSegment &segment)
 
 void frmMain::jogStep()
 {
-    if (m_shop->jogStopped()) return;
+    if (!m_shop->takesJogStep()) return;
 
     if (ui->cboJogStep->currentText().toDouble() != 0) {
         QVector4D vec = m_jogVector * ui->cboJogStep->currentText().toDouble();
@@ -6315,12 +6315,12 @@ void frmMain::jogContinuous()
 
     if ((ui->cboJogStep->currentText().toDouble() == 0) && !block) {
 
-        // Stopped: that jog is over, and its buttons start no other
-        if (stops != m_shop->stops()) {
-            stops = m_shop->stops();
+        // Stopped: that jog is over, and its buttons are out of the vector
+        if (stops != m_shop->jogStops()) {
+            stops = m_shop->jogStops();
             v = QVector4D();
         }
-        if (m_shop->jogStopped()) return;
+        if (m_shop->isJogEnding()) return;
 
         if (m_jogVector != v) {
             // Store jog vector before block
@@ -6340,7 +6340,8 @@ void frmMain::jogContinuous()
                 block = false;
 
                 // Stopped meanwhile: do not start the next jog
-                if (stops != m_shop->stops()) return;
+                if (stops != m_shop->jogStops()) return;
+                if (m_shop->ownsJog()) j = m_jogVector;     // or released
             }
 
             // Bounds

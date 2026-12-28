@@ -175,7 +175,20 @@ def _value(value):
         return struct.pack(">IBd", 6, 0, value)
     if isinstance(value, str):
         return struct.pack(">IB", 10, 0) + _string(value)
+    if isinstance(value, bytes):
+        return struct.pack(">IB", 12, 0) + _bytes(value)
     raise TypeError(f"no QVariant encoding for {value!r}")
+
+
+def shortcuts(**keys):
+    """The "shortcuts" setting: Qt key codes by action name.
+
+    Without it no action has a shortcut in the tests, Num+6 and the like included.
+    """
+    text = struct.pack(">I", len(keys))
+    for name, key in sorted(keys.items()):
+        text += _string(name) + struct.pack(">III", 1, 1, key)  # one sequence of one key
+    return text
 
 
 def config_text(settings):
