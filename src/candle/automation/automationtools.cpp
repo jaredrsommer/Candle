@@ -1601,8 +1601,11 @@ void AutomationTools::runGcode(const QStringList &commands, int waitMs, ResultCa
 {
     int base = consoleLineCount();
 
-    foreach (const QString &command, commands)
+    const int stops = m_main->m_shop->stops();
+    foreach (const QString &command, commands) {
+        if (m_main->m_shop->stops() != stops) break;    // while a script in a command waited
         m_main->sendCommand(command, -1, true, false);
+    }
 
     if (waitMs <= 0) {
         QJsonObject out;

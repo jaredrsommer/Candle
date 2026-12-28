@@ -64,6 +64,7 @@ frmMain::frmMain(QWidget *parent) : QMainWindow(parent), ui(new Ui::frmMain)
     m_settings = new frmSettings(this);
     m_about = new frmAbout(this);
     ui->setupUi(this);
+    m_shop->watchJogButtons();
 
     initUi();
     initDrawers();
@@ -416,6 +417,7 @@ void frmMain::initScriptEngine()
     sv.setProperty("importExtension", m_scriptEngine.newFunction(frmMain::importExtension));
     m_scriptEngine.globalObject().setProperty("script", sv);
     m_scriptEngine.setObjectName("global");
+    m_shop->addScriptEngine(&m_scriptEngine);
 
     connect(&m_scriptEngine, &QScriptEngine::signalHandlerException, this, &frmMain::onScriptException);
     connect(ui->fraScript, &frmScript::beforeScriptStart, this, &frmMain::onBeforeScriptStart);
@@ -2326,6 +2328,7 @@ void frmMain::onConnectionDataReceived(QString data)
 
                 // Take command from buffer
                 CommandAttributes ca = m_commands.takeFirst();
+                const int stops = m_shop->stops();
                 QTextBlock tb = ui->txtConsole->document()->findBlockByNumber(ca.consoleIndex);
                 QTextCursor tc(tb);
 
@@ -2553,7 +2556,9 @@ void frmMain::onConnectionDataReceived(QString data)
                             holding = false;
                             errors.clear();
                             if (m_senderErrorBox->checkBox()->isChecked()) m_settings->setIgnoreErrors(true);
-                            if (result == QMessageBox::Ignore) {
+                            if (m_shop->jobEnded(stops)) {
+                                // Stopped meanwhile: neither release nor reset it
+                            } else if (result == QMessageBox::Ignore) {
                                 m_currentConnection->send("~");
                             } else {
                                 grblReset();
@@ -2562,7 +2567,7 @@ void frmMain::onConnectionDataReceived(QString data)
                     }
 
                     // Check transfer complete (last row always blank, last command row = rowcount - 2)
-                    if (m_shop->jobEnded())
+                    if (m_shop->jobEnded(stops))
                     {
                         // Stopped while the message box was open
                     } else if ((m_fileProcessedCommandIndex == m_currentModel->rowCount() - 2) ||
@@ -2593,7 +2598,7 @@ void frmMain::onConnectionDataReceived(QString data)
                             tr("Change tool and press 'Pause' button to continue job"));
                     }
 
-                    if (m_settings->toolChangeUseCommands() && !m_shop->jobEnded()) {
+                    if (m_settings->toolChangeUseCommands() && !m_shop->jobEnded(stops)) {
                         if (m_settings->toolChangeUseCommandsConfirm()) {
                             QMessageBox box(this);
                             box.setIcon(QMessageBox::Information);
@@ -2603,7 +2608,7 @@ void frmMain::onConnectionDataReceived(QString data)
                             box.setCheckBox(new QCheckBox(tr("Don't show again")));
                             int res = box.exec();
                             if (box.checkBox()->isChecked()) m_settings->setToolChangeUseCommandsConfirm(false);
-                            if (res == QMessageBox::Yes && !m_shop->jobEnded()) {
+                            if (res == QMessageBox::Yes && !m_shop->jobEnded(stops)) {
                                 sendCommands(m_settings->toolChangeCommands());
                             }
                         } else {
@@ -2611,7 +2616,7 @@ void frmMain::onConnectionDataReceived(QString data)
                         }
                     }
 
-                    if (!m_shop->jobEnded()) setSenderState(SenderChangingTool);
+                    if (!m_shop->jobEnded(stops)) setSenderState(SenderChangingTool);
                     updateControlsState();
                 }
                 if ((m_senderState == SenderChangingTool) && !m_settings->toolChangePause()
@@ -3157,6 +3162,7 @@ void frmMain::on_cmdFileSendFromLine_clicked()
 
     //Line to start from
     int commandIndex = ui->tblProgram->currentIndex().row();
+    const int stops = m_shop->stops();
 
     // Set parser state
     if (m_settings->autoLine()) {
@@ -3166,8 +3172,9 @@ void frmMain::on_cmdFileSendFromLine_clicked()
             bool res = false;
             commands = QInputDialog::getMultiLineText(this, "",
                 tr("Following commands will be sent before selected line:\n"), commands, &res);
-            if (!res) return;
+            if (!res || m_shop->stops() != stops) return;
             sendCommands(commands, -1);
+            if (m_shop->stops() != stops) return;
         }
     }
 
@@ -3300,6 +3307,7 @@ void frmMain::onBeforeScriptStart(QScriptEngine &engine)
     sv.setProperty("importExtension", engine.newFunction(frmMain::importExtension));
     engine.globalObject().setProperty("script", sv);
     engine.setObjectName("script");
+    m_shop->addScriptEngine(&engine);
 
     // Delegate objects
     // App
@@ -4408,6 +4416,7 @@ void frmMain::loadPlugins()
             sv.setProperty("name", name);
             se->globalObject().setProperty("script", sv);
             se->setObjectName(p);
+            m_shop->addScriptEngine(se);
             connect(se, &QScriptEngine::signalHandlerException, this, &frmMain::onScriptException);
 
             // Delegate objects
@@ -4598,7 +4607,9 @@ frmMain::SendCommandResult frmMain::sendCommand(QString command, int tableIndex,
     }
 
     // Evaluate scripts in command
+    const int stops = m_shop->stops();
     if (tableIndex < 0) command = evaluateCommand(command);
+    if (m_shop->stops() != stops) return SendDone;      // Stopped while the script waited
 
     // Check evaluated command
     if (command.isEmpty()) return SendEmpty;
@@ -4654,15 +4665,17 @@ void frmMain::sendCommands(QString commands, int tableIndex)
 {
     QStringList list = commands.split("\n");
 
+    const int stops = m_shop->stops();
     bool q = m_queue.size();
     foreach (QString cmd, list) {
+        if (m_shop->stops() != stops) return;
         SendCommandResult r = sendCommand(cmd.trimmed(), tableIndex, m_settings->showUICommands(), q);
         if (r == SendDone || r == SendQueue) q = true;
     }
 }
 
 void frmMain::sendNextFileCommands() {
-    if (m_queue.length() > 0 || m_shop->holdsSending()) return;
+    if (m_queue.length() > 0 || m_shop->holdsSending() || m_shop->jobEnded()) return;
 
     auto command = m_currentModel->commandAt(m_fileCommandIndex);
     static QRegExp M230("(M0*2|M30|M0*6)(?!\\d)");
@@ -6268,6 +6281,8 @@ QVector<LineSegment> frmMain::subdivideSegment(LineSegment &segment)
 
 void frmMain::jogStep()
 {
+    if (m_shop->jogStopped()) return;
+
     if (ui->cboJogStep->currentText().toDouble() != 0) {
         QVector4D vec = m_jogVector * ui->cboJogStep->currentText().toDouble();
 
@@ -6296,13 +6311,16 @@ void frmMain::jogContinuous()
 {
     static bool block = false;
     static QVector4D v;
+    static int stops = 0;
 
     if ((ui->cboJogStep->currentText().toDouble() == 0) && !block) {
 
-        if (m_shop->jogStopped(m_jogVector)) {
+        // Stopped: that jog is over, and its buttons start no other
+        if (stops != m_shop->stops()) {
+            stops = m_shop->stops();
             v = QVector4D();
-            return;
         }
+        if (m_shop->jogStopped()) return;
 
         if (m_jogVector != v) {
             // Store jog vector before block
@@ -6322,10 +6340,7 @@ void frmMain::jogContinuous()
                 block = false;
 
                 // Stopped meanwhile: do not start the next jog
-                if (m_shop->jogStopped()) {
-                    v = QVector4D();
-                    return;
-                }
+                if (stops != m_shop->stops()) return;
             }
 
             // Bounds

@@ -2,8 +2,10 @@
 
 #include "shopcontroller.h"
 
+#include <QApplication>
 #include <QFileInfo>
 #include <QRegularExpression>
+#include <QScriptEngine>
 
 #include "../frmmain.h"
 #include "../ui_frmmain.h"
@@ -22,13 +24,24 @@ const int SETTLETIME = 3000;        // and gets no answer if it takes longer tha
 const qint64 LONGAGO = -1000000;
 
 // Whether the machine may move because of a line. Candle itself sends spindle
-// speeds now and then, also with the machine at rest
+// speeds now and then, also with the machine at rest, and this class sends G5x
 bool mayMove(const QString &command)
 {
-    static const QRegularExpression speed("^\\s*S[\\d.]+\\s*$", QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression still("^\\s*(S[\\d.]+|G5[4-9])\\s*$", QRegularExpression::CaseInsensitiveOption);
 
     if (command.startsWith("$J", Qt::CaseInsensitive)) return true;
-    return !command.startsWith('$') && !command.startsWith('[') && !speed.match(command).hasMatch();
+    return !command.startsWith('$') && !command.startsWith('[') && !still.match(command).hasMatch();
+}
+
+QString words(const QString &command)
+{
+    return GcodePreprocessorUtils::removeComment(command).toUpper().remove(' ').remove('\t');
+}
+
+bool startsSpindle(const QString &words)
+{
+    static const QRegularExpression on("M0*[34](?!\\d)");
+    return words.contains(on);
 }
 
 }
@@ -146,15 +159,14 @@ void ShopController::stop()
     // Nothing that waits in Candle may follow
     m_main->m_queue.clear();
     m_main->m_aborting = false;
-    stopJogging();
+    cutOff();
 
     if (!m_main->m_resetCompleted) {
         // A reset is under way. Repeat it only if nothing answered
         if (m_clock.elapsed() - m_resetTime >= RESETTIME) reset(true);
     } else {
         // A jog cancel alone would leave the spindle and the job running
-        m_resetAfterJog = m_main->m_senderState != frmMain::SenderStopped
-            || m_main->m_timerToolAnimation.isActive();
+        m_resetAfterJog = m_main->m_senderState != frmMain::SenderStopped || !isSpindleOff();
 
         // The machine may have been released since the last report, so ask for
         // the hold again: at rest it is confirmed at once
@@ -202,11 +214,14 @@ void ShopController::resetSent()
 
         if (moving) forgetPosition();
         m_request = NoRequest;
-        m_restoreSystem.clear();
         m_stopped = false;
+        // Leaving check mode: the classic view would restore the offsets itself
+        if (m_active) m_main->m_aborting = false;
     }
 
-    forgetOffsets(m_ownReset);
+    if (m_active) cutOff();
+    forgetOffsets(m_active || m_ownReset);
+    m_bannersDue++;
     m_hold.clear();
     m_held = false;
     m_settled = false;
@@ -219,13 +234,16 @@ void ShopController::connectionChanged()
     m_held = false;
     m_request = NoRequest;
     m_stopped = false;
-    m_notice.clear();
     m_alarm = 0;
     m_alarmNeedsReset = false;
+    m_bannersDue = 0;
 
+    // Opening the port resets most controllers, so after a lost connection the
+    // coordinate system has to be restored as after a reset
     forgetPosition();
-    forgetOffsets(false);
-    m_restoreSystem.clear();
+    forgetOffsets(m_active);
+    if (!m_active) m_notice.clear();
+    m_spindle = SpindleUnknown;
 
     // Settings are asked for in a second, reset or not
     m_settled = false;
@@ -253,15 +271,59 @@ bool ShopController::isAtRest() const
         || m_idleReports > 1;
 }
 
-bool ShopController::jogStopped(const QVector4D &held)
+bool ShopController::jobEnded(int stops) const
 {
-    if (held.isNull()) m_jogStopped = false;
-    return m_jogStopped;
+    return stopping() || (m_active
+        && (m_main->m_senderState == frmMain::SenderStopped || m_stops != stops));
 }
 
-bool ShopController::jobEnded() const
+// ---------------------------------------------------------------------------
+// Scripts
+// ---------------------------------------------------------------------------
+
+void ShopController::addScriptEngine(QScriptEngine *engine)
 {
-    return m_active && m_main->m_senderState == frmMain::SenderStopped;
+    m_engines.removeAll(QPointer<QScriptEngine>());
+    m_engines.append(engine);
+}
+
+bool ShopController::isScriptStopped(QScriptEngine *engine) const
+{
+    return engine && m_stoppedEngines.contains(engine);
+}
+
+bool ShopController::takesRuntimeCommand(const QString &command) const
+{
+    // Until a stop is over nothing may release the machine. A reset may come
+    // from anywhere: the emergency button is a script too
+    return !stopping() || command == "\x18";
+}
+
+void ShopController::runtimeCommandSent(const QString &command)
+{
+    // A whole line sent this way is in no list of commands
+    static const QRegularExpression line("[A-Za-z$]");
+    if (!command.contains(line)) return;
+
+    m_rawLines = true;
+    m_spindle = SpindleUnknown;
+    m_moveAnswered = true;
+    m_idleReports = 0;
+}
+
+bool ShopController::eventFilter(QObject *obj, QEvent *event)
+{
+    // A script that was running at a stop is over when its engine is idle. The
+    // next one can only be started by an event, so this comes in time
+    for (int i = m_stoppedEngines.count() - 1; i >= 0; i--) {
+        QScriptEngine *engine = m_stoppedEngines.at(i);
+        if (engine && engine->isEvaluating()) continue;
+
+        m_stoppedEngines.removeAt(i);
+        // An aborted engine would go on aborting its signal handlers
+        if (engine) engine->evaluate("0");
+    }
+    return QObject::eventFilter(obj, event);
 }
 
 // ---------------------------------------------------------------------------
@@ -271,6 +333,7 @@ bool ShopController::jobEnded() const
 void ShopController::statusLine(const QString &line)
 {
     static const QRegularExpression name("^<([^|>,]*)");
+    static const QRegularExpression spindle("\\|FS:[^,|>]*,0*[1-9]|\\|A:[^|>]*[SC]");
 
     m_deviceState = m_main->m_deviceStatuses.key(name.match(line).captured(1), frmMain::DeviceUnknown);
     m_statusTime = m_clock.elapsed();
@@ -278,6 +341,8 @@ void ShopController::statusLine(const QString &line)
     m_justReset = false;
     m_moveAnswered = false;
     m_jogAnswered = false;
+    // A speed of 0 does not say that it is off
+    if (line.contains(spindle) && m_spindle == SpindleOff) m_spindle = SpindleOn;
 
     switch (m_deviceState) {
     case frmMain::DeviceAlarm:
@@ -300,7 +365,7 @@ void ShopController::statusLine(const QString &line)
     if (before != HoldSequence::None && m_hold.phase() == HoldSequence::None
             && action == HoldSequence::Nothing) {
         if (before == HoldSequence::Stopping) {
-            if (m_resetAfterJog) reset(false);
+            if (m_resetAfterJog) reset(false); else cutOff();
         } else {
             continueSending();      // released, but not by resume()
         }
@@ -316,9 +381,9 @@ void ShopController::answerLine(bool ok)
     static const QRegularExpression system("G(5[4-9])(?![\\d.])");
     static const QRegularExpression temporaryZero("G92(\\.[123])?(?!\\d)");
     static const QRegularExpression programEnd("M(0*2|30)(?!\\d)");
+    static const QRegularExpression spindleOff("^[^(]*M0*(5|2|30)(?!\\d)");
 
-    const QString command = GcodePreprocessorUtils::removeComment(m_main->m_commands.first().command)
-        .toUpper().remove(' ');
+    const QString command = words(m_main->m_commands.first().command);
 
     if (command.startsWith('$')) {
         if (command == "$#" && m_clock.elapsed() - m_readyTime >= SETTINGSTIME) m_settled = true;
@@ -336,6 +401,11 @@ void ShopController::answerLine(bool ok)
             m_alarm = 0;
             m_alarmNeedsReset = false;
             m_stopped = false;
+        } else if (command == "$C" && !m_checkMode) {
+            // What a checked program selects is undone by the reset at its end
+            m_checkMode = true;
+            m_uncheckedSystem = m_coordinateSystem;
+            m_uncheckedZero = m_temporaryZero;
         }
         return;
     }
@@ -344,12 +414,26 @@ void ShopController::answerLine(bool ok)
         m_moveAnswered = true;
         m_idleReports = 0;
     }
-    if (!ok) return;
+    if (startsSpindle(command)) m_spindle = SpindleOn;
+    if (!ok) {
+        if (m_restoreSent && command == m_restoreSystem) {
+            m_restoreSystem.clear();
+            m_restoreSent = false;
+            addNotice(tr("The coordinate system is G54 now. Check zero before starting."));
+        }
+        return;
+    }
+    if (!startsSpindle(command) && command.contains(spindleOff) && !m_rawLines) m_spindle = SpindleOff;
 
     // Read from the answered lines: the $G of once a second comes too late
     if (command.contains("G5")) {
         const QRegularExpressionMatch match = system.match(command);
-        if (match.hasMatch()) m_coordinateSystem = match.captured(0);
+        if (match.hasMatch()) {
+            m_coordinateSystem = match.captured(0);
+            // Restored, or somebody chose another one meanwhile
+            m_restoreSystem.clear();
+            m_restoreSent = false;
+        }
     }
     if (command.contains("G92")) {
         const QRegularExpressionMatch match = temporaryZero.match(command);
@@ -364,10 +448,14 @@ void ShopController::infoLine(const QString &line)
 {
     static const QRegularExpression system("\\bG5[4-9]\\b(?!\\.)");
     static const QRegularExpression offset("^\\[G92:([^\\]]*)");
+    static const QRegularExpression spindleOn("\\bM[34]\\b");
+    static const QRegularExpression spindleOff("\\bM5\\b");
 
     if (line.startsWith("[GC:")) {
         const QRegularExpressionMatch match = system.match(line);
         if (match.hasMatch() && m_main->m_resetCompleted) m_coordinateSystem = match.captured(0);
+        if (line.contains(spindleOn)) m_spindle = SpindleOn;
+        else if (line.contains(spindleOff) && !m_rawLines) m_spindle = SpindleOff;
     } else if (line.startsWith("[G92:")) {
         m_temporaryZero = false;
         foreach (const QString &value, offset.match(line).captured(1).split(','))
@@ -400,10 +488,17 @@ void ShopController::bannerLine()
     const qint64 now = m_clock.elapsed();
 
     // Two resets may be answered by one or by two banners
-    if (!m_main->m_reseting && now - m_resetTime >= RESETTIME) {
-        // Nobody asked: a power failure, the reset button, or an alarm
+    const bool asked = m_main->m_reseting
+        || (m_bannersDue > 0 && now - m_resetTime < RESETTIME);
+    if (m_bannersDue > 0) m_bannersDue--;
+
+    // What was sent since the last banner is gone, asked or not
+    if (m_active) cutOff();
+    if (!m_main->m_reseting) forgetOffsets(m_active);
+
+    if (!asked) {
+        // A power failure, the reset button, or an alarm
         forgetPosition();
-        forgetOffsets(m_active && m_alarm);
         m_hold.clear();
         m_held = false;
         m_stopped = false;
@@ -411,6 +506,8 @@ void ShopController::bannerLine()
     }
 
     m_alarmNeedsReset = false;
+    m_spindle = SpindleOff;
+    m_rawLines = false;
     m_justReset = true;
     m_settled = false;
     m_readyTime = now;
@@ -481,22 +578,23 @@ void ShopController::continueSending()
 
 void ShopController::restoreCoordinateSystem()
 {
-    if (m_restoreSystem.isEmpty() || m_deviceState != frmMain::DeviceIdle || isHoming()
-            || !m_main->m_resetCompleted) return;
+    if (m_restoreSystem.isEmpty() || m_restoreSent || m_deviceState != frmMain::DeviceIdle
+            || isHoming() || !m_main->m_resetCompleted || stopping()
+            || m_main->m_senderState != frmMain::SenderStopped) return;
 
-    // Once only: if the controller refuses it, $G tells which one is active
-    const QString system = m_restoreSystem;
-    m_restoreSystem.clear();
-    m_main->sendCommand(system, -1, m_main->m_settings->showUICommands());
+    m_restoreSent = true;
+    m_main->sendCommand(m_restoreSystem, -1, m_main->m_settings->showUICommands());
 }
 
 void ShopController::endJob()
 {
     m_main->m_homing = false;
+    if (!isSpindleOff()) m_spindle = SpindleOn;
+    m_restoreSent = false;
     m_main->m_commands.clear();
     m_main->m_queue.clear();
     m_main->m_fileCommandIndex = 0;
-    stopJogging();
+    cutOff();
     // The answer to a $G may have been among those cleared
     if (!m_alarmNeedsReset) m_main->m_updateParserStatus = true;
 
@@ -504,11 +602,48 @@ void ShopController::endJob()
     m_main->updateControlsState();
 }
 
-void ShopController::stopJogging()
+void ShopController::cutOff()
 {
+    m_stops++;
+
     // The buttons take away from the jog vector what they have added, so it
     // has to stay as it is until they are released
-    m_jogStopped = true;
+    m_jogStopped = !m_jogButtons.isEmpty();
+
+    // Scripts that wait for something, further up the stack
+    foreach (const QPointer<QScriptEngine> &engine, m_engines) {
+        if (engine && engine->isEvaluating() && !m_stoppedEngines.contains(engine))
+            m_stoppedEngines.append(engine);
+    }
+    if (!m_stoppedEngines.isEmpty() && !m_filtering) {
+        m_filtering = true;
+        qApp->installEventFilter(this);
+    }
+}
+
+void ShopController::watchJogButtons()
+{
+    const Ui::frmMain *ui = m_main->ui;
+    const QList<QAbstractButton*> buttons { ui->cmdXMinus, ui->cmdXPlus, ui->cmdYMinus, ui->cmdYPlus,
+        ui->cmdZMinus, ui->cmdZPlus, ui->cmdAMinus, ui->cmdAPlusX, ui->cmdAPlusY };
+
+    // These come after frmMain's own handlers, and from keys as well. Opposite
+    // directions add up to nothing, so the jog vector does not tell
+    foreach (QAbstractButton *button, buttons) {
+        connect(button, &QAbstractButton::pressed, this, [=]() { m_jogButtons.insert(button); });
+        connect(button, &QAbstractButton::released, this, [=]() {
+            m_jogButtons.remove(button);
+            if (m_jogButtons.isEmpty() && m_jogStopped) {
+                m_jogStopped = false;
+                m_main->m_jogVector = QVector4D();
+            }
+        });
+    }
+}
+
+void ShopController::addNotice(const QString &text)
+{
+    if (!m_notice.contains(text)) m_notice = (m_notice + ' ' + text).trimmed();
 }
 
 void ShopController::forgetPosition()
@@ -519,11 +654,21 @@ void ShopController::forgetPosition()
 
 void ShopController::forgetOffsets(bool restore)
 {
-    if (restore) {
-        if (m_coordinateSystem != "G54") m_restoreSystem = m_coordinateSystem;
-        if (m_temporaryZero) m_notice = tr("Temporary zero (G92) was cleared. Check zero before starting.");
+    if (m_checkMode) {
+        m_coordinateSystem = m_uncheckedSystem;
+        m_temporaryZero = m_uncheckedZero;
+        m_checkMode = false;
     }
 
+    // One that waits to be restored still does
+    if (restore) {
+        if (m_coordinateSystem != "G54") m_restoreSystem = m_coordinateSystem;
+        if (m_temporaryZero) addNotice(tr("Temporary zero (G92) was cleared. Check zero before starting."));
+    } else {
+        m_restoreSystem.clear();
+    }
+
+    m_restoreSent = false;
     m_coordinateSystem = "G54";
     m_temporaryZero = false;
     m_deviceState = frmMain::DeviceUnknown;
@@ -560,6 +705,11 @@ void ShopController::onSenderStateChanged(int state)
     if (state == frmMain::SenderTransferring) {
         m_stopped = false;
         m_notice.clear();
+        if (!m_restoreSystem.isEmpty()) {
+            // Started from the classic view, too soon
+            m_restoreSystem.clear();
+            addNotice(tr("The coordinate system is G54 now. Check zero before starting."));
+        }
     } else if (state == frmMain::SenderStopped) {
         m_held = false;
     }
@@ -599,6 +749,14 @@ bool ShopController::isMovePending() const
     foreach (const CommandAttributes &ca, m_main->m_commands)
         if (mayMove(ca.command)) return true;
     return false;
+}
+
+bool ShopController::isSpindleOff() const
+{
+    if (m_spindle != SpindleOff) return false;
+    foreach (const CommandAttributes &ca, m_main->m_commands)
+        if (startsSpindle(words(ca.command))) return false;
+    return true;
 }
 
 bool ShopController::isSettled() const

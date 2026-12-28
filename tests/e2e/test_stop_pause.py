@@ -6,13 +6,16 @@ by the simulated machine: where it is, and the bytes and lines it received.
 Run: python3 -m unittest tests/e2e/test_stop_pause.py
 """
 
+import functools
 import os
 import re
+import shutil
 import tempfile
 import time
 import unittest
 
-from harness import G54, G55, JOBS, Candle, ToolError, file_lines
+from harness import (DEFAULT_BINARY, G54, G55, JOBS, SOURCES, Candle, ToolError, file_lines,
+                     stale_source)
 
 HOLD, RESUME, RESET, JOG_CANCEL = ord("!"), ord("~"), 0x18, 0x85
 SLOW = 2        # times real speed: time to press a button in the middle of a move
@@ -22,6 +25,54 @@ G92_NOTICE = "Temporary zero (G92) was cleared. Check zero before starting."
 
 def job_path(name):
     return os.path.join(JOBS, name)
+
+
+# Runs what is in a text field, like a user command button does. The rest of a
+# plugin (createPanelWidget and so on) is optional.
+PLUGIN = """
+script.importExtension("qt.core");
+script.importExtension("qt.gui");
+script.importExtension("qt.widgets");
+var window, text, button, handler;
+function init() {}
+function createWindowWidget()
+{
+    window = new QWidget(); var layout = new QVBoxLayout(window);
+    text = new QPlainTextEdit(); text.objectName = "txtTestScript";
+    button = new QPushButton("Run"); button.objectName = "cmdTestScript";
+    layout.addWidget(text, 0, 0); layout.addWidget(button, 0, 0);
+    button.clicked.connect(function() { eval(text.plainText); });
+    window.show();
+}
+"""
+
+
+@functools.lru_cache(None)
+def install_with_plugin():
+    """A copy of the Candle under test that has the plugin above as well."""
+    binary = os.path.realpath(os.environ.get("CANDLE_BIN") or DEFAULT_BINARY)
+    if binary == os.path.realpath(DEFAULT_BINARY):
+        newer = stale_source(binary, SOURCES)
+        if newer and os.environ.get("CANDLE_E2E_ALLOW_STALE") != "1":
+            raise RuntimeError(f"{binary} is older than {newer}")
+    folder = tempfile.mkdtemp(prefix="candle-plugin-")
+    unittest.addModuleCleanup(shutil.rmtree, folder, ignore_errors=True)
+    unittest.addModuleCleanup(install_with_plugin.cache_clear)
+    source = os.path.dirname(binary)
+    plugins = os.path.join(folder, "candleplugins")
+    os.mkdir(plugins)
+    shutil.copy2(binary, folder)
+    for name in os.listdir(source):
+        if name not in ("candleplugins", os.path.basename(binary)):
+            os.symlink(os.path.join(source, name), os.path.join(folder, name))
+    for name in os.listdir(os.path.join(source, "candleplugins")):
+        os.symlink(os.path.join(source, "candleplugins", name), os.path.join(plugins, name))
+    os.mkdir(os.path.join(plugins, "test"))
+    with open(os.path.join(plugins, "test", "config.ini"), "w") as f:
+        f.write('[General]\ntitle="Test"\nname="TestPlugin"\n')
+    with open(os.path.join(plugins, "test", "script.js"), "w") as f:
+        f.write(PLUGIN)
+    return os.path.join(folder, os.path.basename(binary))
 
 
 class ShopTest(unittest.TestCase):
@@ -34,6 +85,14 @@ class ShopTest(unittest.TestCase):
         candle.sim({"speed": speed})
         candle.shop("activate")
         return candle
+
+    def scripted(self, **options):
+        return self.candle(binary=install_with_plugin(), **options)
+
+    def run_script(self, candle, script, text="txtTestScript", button="cmdTestScript"):
+        """Run a script from a plugin's button."""
+        candle.tool("ui_set", objectName=text, value=script)
+        candle.click(button)
 
     def job(self, *lines):
         """A job file of its own for one test."""
@@ -362,6 +421,111 @@ class Stop(ShopTest):
         candle.release("cmdYPlus")
         self.assertStaysPut(candle, 1)
 
+    def test_jog_right_after_the_spindle_was_switched_on(self):
+        # sooner than a status report can tell
+        for line in ("M3 S500", "g90m03s500", "G1 F500 M4 S500", "(on) M 3 S500"):
+            with self.subTest(line):
+                candle = self.candle(speed=SLOW)
+                candle.sim({"lag": 0.4})
+                candle.tool("gcode_send", commands=[line, "$J=G91X100F1000"], waitMs=0)
+                candle.wait(lambda: candle.sim({"get": "state"})["state"] == "Jog", what="the jog")
+                candle.shop("stop")
+                self.assertTrue(self.screen(candle, "Stopped")["homed"])
+                candle.sim({"lag": 0})
+                self.assertMachineOff(candle)
+
+    def test_jog_with_a_spindle_that_reports_no_speed(self):
+        candle = self.candle(speed=SLOW)
+        candle.tool("gcode_send", command="M3 S0")      # on, at a speed of 0
+        time.sleep(1.5)
+        resets = self.bytes(candle).count(RESET)
+        candle.tool("jog", axis="x", distance=200, feed=1000, waitMs=0)
+        self.screen(candle, "Jogging")
+        candle.shop("stop")
+        self.screen(candle, "Stopped")
+        self.assertEqual(self.bytes(candle).count(RESET), resets + 1)
+        self.assertMachineOff(candle)
+
+    def test_jog_after_the_spindle_was_switched_off(self):
+        # known to be off: no reset is needed
+        candle = self.candle(speed=SLOW)
+        candle.tool("gcode_send", commands=["M3 S500", "M5"], waitMs=500)
+        resets = self.bytes(candle).count(RESET)
+        candle.tool("jog", axis="x", distance=200, feed=1000, waitMs=0)
+        self.screen(candle, "Jogging")
+        candle.shop("stop")
+        self.screen(candle, "Stopped")
+        self.assertEqual(self.bytes(candle).count(RESET), resets)
+
+    def step_jogs(self, stop=lambda candle: candle.shop("stop"), then="Stopped"):
+        """Two directions held in step mode when the machine is stopped."""
+        candle = self.candle(speed=SLOW, settings={"jogStep": 4, "jogFeed": 3})   # 5 mm
+        candle.press("cmdXPlus")
+        candle.press("cmdYPlus")
+        candle.wait(lambda: len(self.jogs(candle)) == 2, what="the jogs")
+        stop(candle)
+        self.screen(candle, then)
+        return candle, len(self.jogs(candle)), self.mpos(candle)
+
+    def assertJogsAgain(self, candle, jogs, where):
+        """Nothing until now; the next press of a button jogs as ever."""
+        time.sleep(1)
+        self.assertEqual(len(self.jogs(candle)), jogs, self.jogs(candle))
+        self.assertPos(self.mpos(candle), where)
+        candle.press("cmdXPlus")
+        candle.wait(lambda: len(self.jogs(candle)) == jogs + 1, what="a jog")
+        self.assertRegex(self.jogs(candle)[-1], r"X[1-9]\S*Y0\.000")
+        candle.release("cmdXPlus")
+
+    def test_step_jog_with_two_buttons_still_held(self):
+        candle, jogs, where = self.step_jogs()
+        candle.release("cmdXPlus")
+        candle.press("cmdXPlus")                # again, with the other still held
+        candle.release("cmdXPlus")
+        candle.release("cmdYPlus")
+        self.assertJogsAgain(candle, jogs, where)
+
+    def test_jog_with_opposite_buttons_still_held(self):
+        for step in ("10", "Continuously"):
+            with self.subTest(step):
+                candle, jogs, where = self.step_jogs()
+                candle.press("cmdYMinus")       # adds up to no direction along Y
+                candle.tool("ui_set", objectName="cboJogStep", value=step)
+                candle.release("cmdXPlus")
+                time.sleep(0.3)
+                candle.release("cmdYMinus")
+                time.sleep(0.3)
+                candle.release("cmdYPlus")
+                self.assertJogsAgain(candle, jogs, where)
+
+    def test_step_changed_while_the_buttons_are_held(self):
+        candle, jogs, where = self.step_jogs()
+        candle.tool("ui_set", objectName="cboJogStep", value="Continuously")
+        time.sleep(0.5)
+        candle.release("cmdXPlus")
+        time.sleep(0.5)
+        candle.release("cmdYPlus")
+        self.assertJogsAgain(candle, jogs, where)
+
+        candle = self.holding_x()               # and the other way round
+        candle.press("cmdYPlus")
+        candle.shop("stop")
+        self.screen(candle, "Stopped")
+        jogs, where = len(self.jogs(candle)), self.mpos(candle)
+        candle.tool("ui_set", objectName="cboJogStep", value="10")
+        candle.release("cmdXPlus")
+        candle.release("cmdYPlus")
+        self.assertJogsAgain(candle, jogs, where)
+
+    def test_step_jog_and_an_alarm(self):
+        candle, jogs, _ = self.step_jogs(lambda candle: candle.sim({"alarm": 1}), "Alarm")
+        candle.shop("home")
+        self.screen(candle, "Ready", 20)
+        where = self.mpos(candle)
+        candle.release("cmdXPlus")
+        candle.release("cmdYPlus")
+        self.assertJogsAgain(candle, jogs, where)
+
     def test_in_check_mode(self):
         candle = self.candle()
         candle.click("cmdCheck")
@@ -430,6 +594,27 @@ class Stop(ShopTest):
         candle.wait(lambda: candle.state()["device"] == "Alarm", what="an answer")
         self.assertEqual(self.screen(candle, "Alarm")["alarm"], 1)
 
+    def test_with_the_send_from_line_dialog_open(self):
+        # it offers "M3 S..." and a move to the selected line
+        candle = self.candle(speed=SLOW, settings={"autoLine": True, "autoScroll": True})
+        candle.shop("start")
+        self.cutting(candle)
+        candle.shop("stop")                     # leaves a line of the cut selected
+        self.screen(candle, "Stopped")
+        candle.sim({"speed": 10})
+        candle.click("cmdFileSendFromLine")
+        candle.wait(lambda: "QInputDialog" in candle.tool("ui_tree"), what="the dialog")
+        candle.shop("stop")
+        self.screen(candle, "Stopped")
+        count = len(candle.received())
+        candle.tool("ui_click", text="OK")
+        self.assertNothingSentAfterStop(candle, count, also=("$$",))
+        self.assertEqual(candle.state()["sender"], "Stopped")
+        candle.click("cmdFileSendFromLine")     # and again, for real
+        candle.wait(lambda: "QInputDialog" in candle.tool("ui_tree"), what="the dialog")
+        candle.tool("ui_click", text="OK")
+        candle.wait(candle.message_boxes, 30, "the job to finish")
+
     def test_during_a_tool_change(self):
         candle = self.candle(job="toolchange.nc", sim_args=("--accept-m6",), settings={
             "toolChangePause": True, "toolChangeUseCommands": True,
@@ -474,7 +659,291 @@ class Stop(ShopTest):
         self.assertNewJobRuns(candle, also=("G0 Z7",))
 
 
+class Scripts(ShopTest):
+    """A script that is running when Stop is pressed sends nothing more."""
+    first = """
+        app.device.sendCommands("G21 G90\\nM3 S1000\\nG1 X60 F600\\nG4 P0.1");
+        app.device.waitResponses();
+        """
+    rest = """
+        app.device.sendCommand("M3 S900"); app.device.sendCommands("G1 X0 F601\\nG1 X1");
+        app.device.sendCommands(["M4 S900", "G1 Y7"]); app.device.sendRuntimeCommand("~");
+        app.device.sendRuntimeCommand("G1 X2 F602\\n"); app.device.restoreParserState();
+        """
+
+    def moving(self, script, **options):
+        candle = self.scripted(speed=SLOW, **options)
+        self.run_script(candle, script)
+        candle.wait(lambda: self.wpos(candle)[0] > 5
+                    and candle.sim({"get": "spindle"})["spindle"], what="the script's move")
+        return candle
+
+    def assertCutOff(self, candle, stop=lambda candle: candle.shop("stop"), then="Stopped",
+                     wait=0):
+        count, resumes = len(candle.received()), self.bytes(candle).count(RESUME)
+        stop(candle)
+        self.screen(candle, then)
+        where = self.mpos(candle)
+        time.sleep(wait)
+        self.assertNothingSentAfterStop(candle, count, also=("$$",))
+        self.assertEqual(self.bytes(candle).count(RESUME), resumes)
+        self.assertPos(self.mpos(candle), where)
+        self.assertEqual(candle.sim({"get": "spindle"})["spindle"], 0)
+
+    def assertScriptsWork(self, candle):
+        candle.sim({"speed": 10})
+        self.run_script(candle, self.first + 'app.device.sendCommands("M5\\nG1 X7 F900");'
+                        'for (var i = 0; i < 3; i++) app.device.waitResponses();'
+                        'app.device.sendCommand("G1 Y3");')
+        candle.wait(lambda: self.wpos(candle)[:2] == [7, 3], 20, "the new script")
+
+    def test_waiting_for_its_moves(self):
+        candle = self.moving(self.first + self.rest)
+        self.assertCutOff(candle)
+        self.assertScriptsWork(candle)
+        self.assertNewJobRuns(candle, also=[
+            l for l in candle.received() if not l.startswith(("$", "S"))])
+
+    def test_from_the_script_panel(self):
+        candle = self.scripted(speed=SLOW)
+        self.run_script(candle, "app.window.dockScript.show(); app.window.dockScript.raise();")
+        self.run_script(candle, self.first + self.rest, "txtScript", "cmdStart")
+        candle.wait(lambda: self.wpos(candle)[0] > 5, what="the script's move")
+        self.assertCutOff(candle)
+        self.assertScriptsWork(candle)
+
+    def test_a_handler_of_responses_goes_on_afterwards(self):
+        # not running when Stop is pressed, and still there when it is over
+        candle = self.moving("""
+            handler = function(command, index, response) {
+                if (command.indexOf("G4") < 0) return;
+                for (var i = 0; i < 3; i++) button.text = command + i;
+            };
+            app.device.responseReceived.connect(handler);""" + self.first + self.rest)
+        self.assertCutOff(candle)
+        candle.tool("gcode_send", command="G4 P0.01")
+        tree = candle.wait(lambda: re.search("G4 P0.01.", candle.tool(
+            "ui_tree", filter="cmdTestScript")), 5, "the handler")
+        self.assertEqual(tree.group(), "G4 P0.012")
+        self.assertScriptsWork(candle)
+
+    def test_that_catches_every_exception(self):
+        guarded = "".join(f"try {{ {line}; }} catch (e) {{}}\n"
+                          for line in self.rest.split(";") if line.strip())
+        candle = self.moving(f"try {{ {self.first} }} catch (e) {{}} finally {{ {guarded} }}")
+        self.assertCutOff(candle)
+        self.assertScriptsWork(candle)
+
+    def test_that_loops_forever(self):
+        candle = self.moving(self.first + "while (true) { try {" + self.rest
+                             + "app.device.waitResponses(); } catch (e) {} }")
+        self.assertCutOff(candle)
+        self.assertScriptsWork(candle)
+
+    def test_that_waits_in_an_event_loop_of_its_own(self):
+        # it has never called the device when Stop is pressed
+        candle = self.scripted()
+        candle.tool("gcode_send", command="G1 X100 F600", waitMs=0)
+        self.run_script(candle, """
+            script.importExtension("qt.core");
+            for (var i = 0; i < 40; i++) {
+                var loop = new QEventLoop(), timer = new QTimer();
+                timer.singleShot = true; timer.timeout.connect(function() { loop.quit(); });
+                timer.start(100); loop.exec();
+            }""" + self.rest)
+        time.sleep(1)
+        self.assertCutOff(candle, wait=4)
+        self.assertScriptsWork(candle)
+
+    def test_with_a_silent_controller(self):
+        candle = self.moving(self.first + self.rest)
+        candle.sim({"mute": True})
+        count, resets = len(candle.received()), self.bytes(candle).count(RESET)
+        candle.shop("stop")
+        candle.wait(lambda: self.bytes(candle).count(RESET) > resets, what="the reset")
+        self.assertNothingSentAfterStop(candle, count)
+        candle.sim({"mute": False})
+        time.sleep(1)
+        candle.shop("stop")
+        self.screen(candle, "Locked")
+        self.assertNothingSentAfterStop(candle, count, also=("$$",))
+        candle.shop("home")
+        self.screen(candle, "Ready", 20)
+        self.assertScriptsWork(candle)
+
+    def test_and_an_alarm(self):
+        for code in (1, 9):                     # without and with a restart
+            with self.subTest(code):
+                candle = self.moving(self.first + self.rest)
+                self.assertCutOff(candle, lambda candle: candle.sim({"alarm": code}), "Alarm")
+                candle.shop("home")
+                self.screen(candle, "Ready", 20)
+                self.assertScriptsWork(candle)
+
+    def test_and_a_reset_from_elsewhere(self):
+        candle = self.moving(self.first + self.rest)
+        self.assertCutOff(candle, lambda candle: candle.tool("motion_control", action="reset"),
+                          "Locked")
+
+    def test_started_while_stopping(self):
+        candle = self.scripted(job=self.job("G21 G90", "G0 Z5", "G0 X0 Y0", "G0 X200 (far)"),
+                             speed=REAL)
+        candle.shop("start")
+        candle.wait(lambda: self.wpos(candle)[0] > 60, 30, "the middle of the rapid")
+        candle.shop("stop")
+        count = len(candle.received())
+        self.run_script(candle, """
+            script.importExtension("qt.core");
+            var end = new Date().getTime() + 5000;
+            app.device.sendRuntimeCommand("~");
+            while (new Date().getTime() < end) QCoreApplication.processEvents();
+            """ + self.rest)
+        self.screen(candle, "Stopped")
+        time.sleep(4)
+        self.assertNothingSentAfterStop(candle, count, also=("$$",))
+        self.assertNotIn(RESUME, self.bytes(candle))
+        self.assertScriptsWork(candle)
+
+    def test_a_script_inside_a_command(self):
+        # it holds up the lines after it, and the start of the file
+        wait = ("{script.importExtension('qt.core'); var end = new Date().getTime() + 5000;"
+                "while (new Date().getTime() < end) QCoreApplication.processEvents(); 'G0 X50'}")
+        candle = self.scripted(settings={"useStartCommands": True,
+                                       "startCommands": f"M3 S700\n{wait}\nG0 X51"})
+        candle.shop("start")
+        candle.wait(lambda: "M3 S700" in candle.received(), what="the first command")
+        self.assertCutOff(candle, wait=5)
+        self.assertEqual(candle.state()["sender"], "Stopped")
+
+    def test_nothing_changes_in_the_classic_view(self):
+        candle = self.scripted(speed=SLOW)
+        candle.shop("deactivate")
+        self.run_script(candle, self.first + 'app.device.sendCommands("M5\\nG1 X7 F900");')
+        candle.wait(lambda: self.wpos(candle)[0] > 5, what="the script's move")
+        candle.click("cmdReset")
+        candle.wait(lambda: "G1 X7 F900" in candle.received(), what="the rest of the script")
+
+
 class Offsets(ShopTest):
+    def back(self, candle, system="G55", timeout=20):
+        """The coordinate system from before is active again, in the controller too."""
+        state = candle.wait(lambda: (lambda s: s["screen"] in ("Ready", "Stopped") and s)(
+            candle.shop_state()), timeout, "the machine to be ready")
+        candle.wait(lambda: f" {system} " in candle.state()["parserStatus"], 5, system)
+        self.assertIn(f" {system} ", candle.tool("grbl_query", command="$G"))
+        self.assertEqual(candle.shop_state()["coordinateSystem"], system)
+        return state
+
+    def in_g55(self, **options):
+        candle = self.candle(speed=SLOW, **options)
+        candle.tool("gcode_send", commands=["G55", "G92 X1"], waitMs=500)
+        return candle
+
+    def error_box(self):
+        candle = self.candle(job=self.job("G21 G90 G55", "G0 X5", "G0 X6", "G5 X9"))
+        candle.shop("start")
+        candle.wait(candle.message_boxes, 30, "the error message")
+        candle.wait(lambda: candle.sim({"get": "state"})["state"] == "Hold:0", what="the hold")
+        return candle
+
+    def test_abort_in_the_error_message(self):
+        candle = self.error_box()
+        candle.dismiss("Abort")
+        # Candle hears nothing while the box is open, so it may want homing
+        candle.wait(lambda: candle.shop_state()["screen"] in ("Ready", "Locked"), what="an answer")
+        candle.shop("unlock")
+        self.back(candle)
+
+    def test_stop_and_then_abort_in_the_error_message(self):
+        for button in ("Abort", "Ignore"):
+            with self.subTest(button):
+                candle = self.error_box()
+                resumes = self.bytes(candle).count(RESUME)
+                candle.shop("stop")
+                candle.wait(lambda: "G55" in candle.received(), what="G55")
+                time.sleep(1)
+                candle.dismiss(button)
+                time.sleep(1)
+                self.assertTrue(self.back(candle)["homed"])
+                self.assertEqual(self.bytes(candle).count(RESUME), resumes)
+
+    def test_reset_from_elsewhere(self):
+        candle = self.in_g55()
+        candle.click("cmdReset")
+        self.assertEqual(self.back(candle)["notice"], G92_NOTICE)
+
+    def test_the_emergency_button(self):
+        candle = self.in_g55(binary=install_with_plugin())
+        candle.tool("gcode_send", command="G1 X50 F300", waitMs=0)
+        candle.wait(lambda: candle.sim({"get": "state"})["state"] == "Run", what="the move")
+        self.run_script(candle, "app.device.sendRuntimeCommand(String.fromCharCode(24));")
+        candle.wait(lambda: not candle.shop_state()["homed"], what="the alarm")
+        candle.shop("home")
+        self.assertEqual(self.back(candle)["notice"], G92_NOTICE)
+
+    def test_the_emergency_button_at_rest(self):
+        candle = self.in_g55(binary=install_with_plugin())
+        self.run_script(candle, "app.device.sendRuntimeCommand(String.fromCharCode(24));")
+        self.screen(candle, "Locked")
+        candle.shop("unlock")
+        self.assertEqual(self.back(candle)["notice"], G92_NOTICE)
+
+    def test_a_restart_and_home(self):
+        candle = self.in_g55()
+        candle.sim({"restart": True})
+        self.assertEqual(self.screen(candle, "Locked")["notice"], G92_NOTICE)
+        candle.shop("home")
+        self.back(candle)
+
+    def test_a_restart_right_after_a_stop(self):
+        candle = self.in_g55()
+        candle.shop("stop")
+        candle.wait(lambda: candle.received().count("G55") == 2, what="G55")
+        candle.sim({"restart": True})
+        self.assertFalse(self.screen(candle, "Locked")["homed"])
+        candle.shop("unlock")
+        self.back(candle)
+
+    def test_a_new_connection(self):
+        candle = self.in_g55()
+        candle.sim({"disconnect": True})
+        self.screen(candle, "Disconnected")
+        candle.wait(lambda: candle.shop_state()["screen"] in ("Alarm", "Locked"), 20, "an answer")
+        time.sleep(1.5)
+        self.assertEqual(candle.shop_state()["notice"], G92_NOTICE)
+        candle.shop("home")
+        self.back(candle)
+
+    def test_a_reset_before_the_coordinate_system_is_confirmed(self):
+        candle = self.in_g55()
+        candle.sim({"lag": 0.3})
+        candle.shop("stop")
+        candle.wait(lambda: candle.received().count("G55") == 2, what="G55")
+        candle.click("cmdReset")
+        candle.wait(lambda: self.bytes(candle).count(RESET) == 3, what="the reset")
+        candle.sim({"lag": 0})
+        self.back(candle)
+
+    def test_refused(self):
+        candle = self.in_g55()
+        candle.sim({"error_on": "G55"})
+        candle.shop("stop")
+        state = self.screen(candle, "Stopped")
+        self.assertEqual(state["coordinateSystem"], "G54")
+        self.assertIn("The coordinate system is G54 now.", state["notice"])
+
+    def test_check_mode_changes_nothing(self):
+        candle = self.candle(job="g55.nc")
+        candle.click("cmdCheck")
+        candle.wait(lambda: candle.state()["device"] == "Check", what="check mode")
+        candle.shop("start")
+        candle.click("cmdFileSend")
+        candle.wait(candle.message_boxes, 30, "the end of the check")
+        candle.dismiss()
+        candle.click("cmdCheck")
+        self.back(candle, "G54")
+        self.assertFalse([l for l in candle.received() if "G92" in l])
+
     def test_stop_keeps_the_coordinate_system(self):
         candle = self.candle(job="g55.nc", speed=SLOW)
         candle.shop("start")

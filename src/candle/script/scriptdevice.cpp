@@ -1,37 +1,60 @@
 #include "scriptdevice.h"
 #include "../frmmain.h"
+#include "../shopview/shopcontroller.h"
 #include <QApplication>
+#include <QScriptEngine>
 
 ScriptDevice::ScriptDevice(frmMain *f) : QObject(f)
 {
     m_frmMain = f;
 }
 
+// Whether the calling script was running when the machine was stopped in the shop
+// view. It is ended then: by an error, and a script that catches it is aborted
+bool ScriptDevice::stopped()
+{
+    if (!m_frmMain->m_shop->isScriptStopped(engine())) return false;
+
+    // Keeps the window alive if the script goes on calling
+    QApplication::processEvents();
+
+    context()->throwError(tr("The machine was stopped"));
+    engine()->abortEvaluation();
+    return true;
+}
+
 void ScriptDevice::sendCommands(QString commands, int index)
 {
+    if (stopped()) return;
     m_frmMain->sendCommands(commands, index);
 }
 
 void ScriptDevice::sendCommands(QStringList commands, int index)
 {
+    if (stopped()) return;
     m_frmMain->sendCommands(commands.join("\n"), index);
 }
 
 void ScriptDevice::sendCommand(QString command, int index, bool showInConsole)
 {
+    if (stopped()) return;
     m_frmMain->sendCommand(command, index, showInConsole, m_frmMain->m_queue.size());
 }
 
 void ScriptDevice::sendRuntimeCommand(QString command)
 {
+    if (stopped() || !m_frmMain->m_shop->takesRuntimeCommand(command)) return;
+    m_frmMain->m_shop->runtimeCommandSent(command);
     m_frmMain->m_currentConnection->send(command.toLatin1());
 }
 
 void ScriptDevice::waitResponses()
 {
     while (m_frmMain->m_queue.size() || m_frmMain->m_commands.size()) {
+        if (stopped()) return;
         QApplication::processEvents();
     }
+    stopped();
 }
 
 void ScriptDevice::storeParserState()
@@ -41,6 +64,7 @@ void ScriptDevice::storeParserState()
 
 void ScriptDevice::restoreParserState()
 {
+    if (stopped()) return;
     m_frmMain->restoreParserState();
 }
 

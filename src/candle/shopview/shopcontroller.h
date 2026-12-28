@@ -5,11 +5,14 @@
 
 #include <QElapsedTimer>
 #include <QObject>
+#include <QPointer>
+#include <QSet>
 #include <QTimer>
 
 #include "holdsequence.h"
 #include "shopstate.h"
 
+class QScriptEngine;
 class frmMain;
 
 // The shop view's logic, without the view: stops, pauses, homes and starts,
@@ -30,6 +33,7 @@ public:
     ShopState state() const;
 
     // Hooks for frmMain
+    void watchJogButtons();                     // once they exist
     void rawLine(const QString &line);          // every line, before frmMain handles it
     void resetSent();                           // a soft reset is on its way
     void connectionChanged();                   // connected or disconnected
@@ -37,9 +41,18 @@ public:
     bool stopping() const { return m_hold.phase() == HoldSequence::Stopping; }
     bool waitsForIdle() const;                  // the last line does not end the job yet
     bool isAtRest() const;                      // but this "Idle" report does
-    bool jobEnded() const;                      // while a message box was open
-    bool jogStopped(const QVector4D &held);     // no jog until its buttons are released
-    bool jogStopped() const { return m_jogStopped; }
+    // Counts what ends everything under way: a stop, an alarm, a reset. Code that
+    // lets events in before it sends compares it (always 0 in the classic view)
+    int stops() const { return m_stops; }
+    bool jobEnded() const { return jobEnded(m_stops); }
+    bool jobEnded(int stops) const;             // since stops() was that
+    bool jogStopped() const { return m_jogStopped; }    // until its buttons are released
+
+    // Hooks for scripts
+    void addScriptEngine(QScriptEngine *engine);
+    bool isScriptStopped(QScriptEngine *engine) const;  // it was running at a stop
+    bool takesRuntimeCommand(const QString &command) const;
+    void runtimeCommandSent(const QString &command);
 
 public slots:
     void setActive(bool active);
@@ -53,6 +66,9 @@ public slots:
 signals:
     void changed(const ShopState &state);
 
+protected:
+    bool eventFilter(QObject *obj, QEvent *event) override;
+
 private slots:
     void onTimer();
     void onSenderStateChanged(int state);
@@ -60,6 +76,7 @@ private slots:
 
 private:
     enum Request { NoRequest, HomeRequest, UnlockRequest };
+    enum Spindle { SpindleOff, SpindleOn, SpindleUnknown };
 
     void statusLine(const QString &line);
     void answerLine(bool ok);
@@ -74,7 +91,8 @@ private:
     void continueSending();
     void restoreCoordinateSystem();
     void endJob();
-    void stopJogging();
+    void cutOff();
+    void addNotice(const QString &text);
 
     void forgetPosition();
     void forgetOffsets(bool restore);
@@ -83,6 +101,7 @@ private:
     bool isHoming() const;
     bool isJogPending() const;
     bool isMovePending() const;
+    bool isSpindleOff() const;
     bool isSettled() const;
     bool needsReset() const;
     HoldSequence::Motion motion() const;
@@ -108,20 +127,32 @@ private:
     bool m_moveAnswered = false;
     bool m_jogAnswered = false;
     int m_idleReports = 0;                      // in a row, with nothing answered between
+    Spindle m_spindle = SpindleUnknown;         // by what was answered and reported
+    bool m_rawLines = false;                    // sent by a script past the sender
 
     // Offsets that a reset clears
     QString m_coordinateSystem = "G54";
     QString m_restoreSystem;
+    bool m_restoreSent = false;
     bool m_temporaryZero = false;
+    bool m_checkMode = false;
+    QString m_uncheckedSystem;                  // from before check mode
+    bool m_uncheckedZero = false;
     QString m_notice;
 
     // Stop and reset
     bool m_stopped = false;
+    int m_stops = 0;
     bool m_jogStopped = false;
+    QSet<QObject*> m_jogButtons;                // held down now
+    QList<QPointer<QScriptEngine>> m_engines;
+    QList<QPointer<QScriptEngine>> m_stoppedEngines;
+    bool m_filtering = false;
     bool m_resetAfterJog = false;
     bool m_ownReset = false;
     bool m_held = false;
     bool m_settled = true;
+    int m_bannersDue = 0;
     qint64 m_resetTime;
     qint64 m_readyTime;
     Request m_request = NoRequest;
