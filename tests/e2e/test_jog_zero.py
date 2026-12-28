@@ -331,8 +331,10 @@ class Hold(JogTest):
                     if unread:
                         self.go_on(candle)
                         candle.wait(lambda: self.at(candle, "X") > 150, 3, "the jog to be read")
+                    # From here: how far it came before depends on the computer. Braking takes 23 mm
+                    where = self.at(candle, "X")
                     self.assertAtRest(candle, 1)
-                    self.assertLess(self.at(candle, "X"), 200)
+                    self.assertLess(self.at(candle, "X"), where + 50)
                     candle.sim({"damage": False})
                     candle.shop("activate")
                     self.free(candle)
