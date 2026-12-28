@@ -1242,7 +1242,9 @@ void ShopController::onTimer()
         m_main->m_currentConnection->send("?");
     }
 
-    // A tick that was late says that Candle was busy, not that nothing came
+    // A tick that was late says that Candle was busy, not that nothing came. So it counts
+    // for no more than 200 ms, and on an overloaded computer the 2 s and 10 s that a hold
+    // may take become longer by the clock
     m_holdTime += qMin<qint64>(now - m_tickTime, 2 * TIMERINTERVAL);
     m_tickTime = now;
     apply(m_hold.tick(m_holdTime));
