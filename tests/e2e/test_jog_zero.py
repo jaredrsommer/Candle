@@ -706,6 +706,23 @@ class GoTo(JogTest):
         candle.shop("goToXY0")
         self.assertAtRest(candle, 0)
 
+    def test_a_step_waits_for_the_end_of_it(self):
+        # where the step before ended says nothing any more
+        candle = self.ready(step=10, speed=20, at="X280 Y100 Z-5")
+        self.push(candle, x=1)
+        self.let_go(candle)
+        candle.wait(lambda: abs(self.at(candle, "X") - 290) < 1e-6, what="the step")
+        self.free(candle)
+        candle.sim({"speed": REAL})
+        candle.shop("goToXY0")
+        candle.wait(lambda: self.at(candle, "X") < 289, what="X on its way")
+        self.push(candle, x=1)
+        time.sleep(0.3)
+        self.assertEqual(len(self.jogs(candle)), 2)
+        self.let_go(candle)
+        candle.sim({"speed": 20})
+        self.assertAtRest(candle, 2)
+
     def test_a_zero_out_of_reach(self):
         candle = self.ready()
         candle.set_offset(320, 20, -20)

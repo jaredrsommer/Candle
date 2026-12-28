@@ -567,6 +567,7 @@ void ShopController::statusLine(const QString &line)
     }
 
     findDirections();
+    if (isJogOver()) m_jogs = 0;
     continueEndingJog();
     restoreCoordinateSystem();
     continueToZero();
@@ -921,7 +922,7 @@ void ShopController::startJog()
 
     const bool hold = m_jogStep == 0;
     if (isJogOver()) {
-        m_jogs = 0;
+        m_jogs = 0;         // one may have been refused since the last report
         m_jogTarget = m_position;
     } else if (hold || m_jogs == 0 || m_jogs >= MAXJOGS) {
         return;         // the end of a Hold jog, or of somebody else's, is not known
