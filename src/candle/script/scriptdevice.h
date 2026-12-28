@@ -1,11 +1,12 @@
 #pragma once
 
 #include <QObject>
+#include <QScriptable>
 #include "coordinates.h"
 
 class frmMain;
 
-class ScriptDevice : public QObject
+class ScriptDevice : public QObject, protected QScriptable
 {
     Q_OBJECT
     Q_PROPERTY(Coordinates* work READ workCoordinates)
@@ -48,6 +49,8 @@ private:
     Coordinates m_workCoordinates;
     Coordinates m_machineCoordinates;
     Coordinates m_probeCoordinates;
+
+    bool stopped();
 
     int bufferLength();
     int commandsLength();

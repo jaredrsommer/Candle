@@ -10,6 +10,7 @@ import os
 import socket
 import subprocess
 import sys
+import time
 import unittest
 
 TOOLS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "tools")
@@ -101,6 +102,27 @@ class AlarmLockAndHoming(Base):
         m = make()
         self.assertEqual(send(m, "$X"), ["[MSG:Caution: Unlocked]", "ok"])
         self.assertEqual(m.state, "Idle")
+
+
+class Settings(Base):
+    def test_a_setting_is_written_at_rest_only(self):
+        m = free()
+        self.assertEqual(send(m, "$130=100.5"), ["ok"])
+        self.assertIn("$130=100.5", send(m, "$$"))
+        self.assertEqual(send(m, "$130=X", "$999=1"), ["error:3", "error:3"])
+        send(m, "G1 X-5 F600")
+        m.step(0.1)
+        self.assertEqual(send(m, "$130=200"), ["error:8"])
+        self.assertIn("$130=100.5", send(free(s130="100.5"), "$$"))
+
+    def test_restoring_the_defaults_resets(self):
+        m = free()
+        send(m, "$130=100", "G91")
+        out = send(m, "$RST=$")
+        self.assertEqual(out[1], "ok")
+        self.assertTrue(out[-1].startswith("Grbl"))
+        self.assertIn("$130=300.000", send(m, "$$"))
+        self.assertIn("G90", send(m, "$G")[0])
 
 
 class Motion(Base):
@@ -436,6 +458,15 @@ class Offsets(Base):
         self.assertPos(m.wco(), [5, 0, 0])
         self.assertIn("|WCO:5.000,0.000,0.000|", status(m))
 
+    def test_the_offset_is_not_in_every_report(self):
+        m = free()
+        m.wco_every = 3
+        self.assertEqual(["WCO" in status(m) for _ in range(7)],
+                         [True, False, False, True, False, False, True])
+        send(m, "G92 X1")
+        self.assertIn("WCO:-1.000", status(m))
+        self.assertNotIn("WCO", status(m))
+
     def test_g55_g92_and_tlo_show_in_wco(self):
         m = free()
         send(m, "G10 L2 P2 X10 Y20", "G55")
@@ -710,6 +741,45 @@ class Server(unittest.TestCase):
         self.assertEqual([line(), line()], ["ALARM:1", "[MSG:Reset to continue]"])
         self.assertEqual(control({"get": "received"}), {"received": ["$H", "G0 X-5"]})
 
+    def test_mute_restart_and_disconnect(self):
+        write, line, control = self.start()
+        write(b"$H\n")
+        self.assertEqual(line(), "ok")
+        control({"mute": True})
+        write(b"G92 X1\n")                     # obeyed, not answered
+        deadline = time.monotonic() + 5         # the two ports are not in step
+        while len(control({"get": "received"})["received"]) < 2 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(control({"get": "received"})["received"], ["$H", "G92 X1"])
+        control({"mute": False})
+        self.assertNotEqual(control({"get": "mpos"})["mpos"], [0, 0, 0])
+        control({"restart": True})
+        self.assertEqual([line(), line()], [BANNER, UNLOCK])
+        self.assertEqual(control({"get": "mpos"})["mpos"], [0, 0, 0])
+        self.assertEqual(control({"get": "wco"})["wco"], [0, 0, 0])
+        control({"disconnect": True})
+        self.assertEqual(line(), "")
+
+    def test_a_damaged_position(self):
+        write, line, control = self.start()
+        write(b"?")
+        self.assertIn("|MPos:0.000,0.000,0.000|", line())
+        control({"damage": "position"})
+        write(b"?")
+        self.assertRegex(line(), r"^<Alarm\|MPos:0#0\.000,0\.000,0\.000\|")
+        control({"damage": False})
+        write(b"?")
+        self.assertIn("|MPos:0.000,0.000,0.000|", line())
+
+    def test_when_real_time_bytes_came(self):
+        write, line, control = self.start()
+        before = time.monotonic()
+        write(b"!\x85?")
+        line()
+        times = control({"get": "times"})["times"]
+        self.assertEqual([b for b, _ in times], [0x21, 0x85])
+        self.assertTrue(before <= times[0][1] <= times[1][1] <= time.monotonic())
+
     def test_setting_and_m6_options(self):
         write, line, _ = self.start("--set", "32=1", "--set", "130=250", "--accept-m6")
         write(b"$$\n")
@@ -747,6 +817,8 @@ class Server(unittest.TestCase):
         line()      # ok for the empty line
         self.assertEqual(control({"get": "ov"}), {"ov": {"f": 100, "r": 50, "s": 100}})
         self.assertEqual(control({"get": "realtime"}), {"realtime": [0x96]})
+        self.assertEqual(control({"get": "marks"}), {"marks": [[0x96, 0]]})
+        self.assertEqual(control({"get": "reported"}), {"reported": "Alarm"})
 
     def test_bad_options_are_refused(self):
         for options in (["--model", "--set", "999=1"], ["--model", "--set", "32"],
@@ -789,6 +861,18 @@ class Driver(unittest.TestCase):
             machine.receive(b"!" + b"G" * 129 + b"?")
         self.assertEqual(machine.overflows, 1)
         self.assertIn(b"Bf:15,0|", machine.client.getvalue())
+
+    def test_lag_delays_answers_but_not_the_machine(self):
+        machine = Machine(1)
+        machine.client = io.BytesIO()
+        machine.control({"lag": 0.05})
+        with contextlib.redirect_stdout(io.StringIO()):
+            machine.receive(b"$X\n")
+            self.assertEqual(machine.model.state, "Idle")
+            self.assertEqual(machine.client.getvalue(), b"")
+            time.sleep(0.06)
+            machine.advance()
+        self.assertTrue(machine.client.getvalue().endswith(b"ok\r\n"))
 
     def test_the_model_is_only_imported_when_used(self):
         code = "import sys, firmwaresim; sys.exit('grblmodel' in sys.modules)"

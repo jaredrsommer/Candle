@@ -68,6 +68,10 @@ public:
     double getSpindleSpeed() const;
     void setSpindleSpeed(double spindleSpeed);
 
+    // See LineSegment and FitNotes
+    int unknownAxes() const { return m_unknownAxes; }
+    void setUnknownAxes(int axes) { m_unknownAxes = axes; }
+
     double getDwell() const;
     void setDwell(double dwell);
 
@@ -99,6 +103,7 @@ private:
     bool m_isAbsolute;
     bool m_isInverseTimeFeed;
     int m_lineNumber;
+    int m_unknownAxes = 0;
     planes m_plane;
 };
 

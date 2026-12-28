@@ -15,6 +15,19 @@
 #include "gcodeparser.h"
 #include "../utils/util.h"
 
+// A place that is not the end of a segment, for one axis: where an arc goes farthest, or
+// a target of G53, G28 or G30
+struct ArcExtreme
+{
+    ArcExtreme(int segment = -1, int axis = 0, float value = 0, bool machine = false)
+        : segment(segment), axis(axis), value(value), machine(machine) {}
+
+    int segment;        // -1 for what is not drawn, like an arc before Z was given: its end is here, too
+    int axis;
+    float value;
+    bool machine;       // machine coordinates
+};
+
 class GcodeViewParse
 {
 public:
@@ -54,6 +67,16 @@ public:
 
     void reset();
 
+    // For checkFit()
+    const FitNotes &notes() const { return m_notes; }
+    // How far arcs reach between the points they are drawn with, and the targets of notes()
+    const QVector<ArcExtreme> &arcExtremes() const { return m_arcExtremes; }
+    // Not a part of a program, from an aborted update, and every move has its place
+    bool isComplete() const { return m_complete; }
+    void setIncomplete() { m_complete = false; }
+    // Another one whenever the segments are others
+    int revision() const { return m_revision; }
+
 private:
     bool absoluteMode;
     bool absoluteIJK;
@@ -69,6 +92,11 @@ private:
     QVector<LineSegment> *m_lineSegments;
     QVector<int> *m_lineSegmentStarts;
 
+    FitNotes m_notes;
+    QVector<ArcExtreme> m_arcExtremes;
+    bool m_complete = true;
+    int m_revision = 0;
+
     // Parsing state.
     QVector3D lastPoint;
     int currentLine; // for assigning line numbers to segments.
@@ -77,6 +105,8 @@ private:
 
     // Debug
     bool debug;
+    // Whether it could be placed
+    bool addArcExtremes(PointSegment *arc, const QVector3D &start, int firstSegment);
     void updateViewBounds(const QVector3D &point);
     void updateModelBounds(const QVector3D &point);
 

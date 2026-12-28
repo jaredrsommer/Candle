@@ -334,6 +334,8 @@ QLabel[overrided=&quot;false&quot;] {
       <string>&amp;Panels</string>
      </property>
     </widget>
+    <addaction name="actViewShop"/>
+    <addaction name="separator"/>
     <addaction name="mnuViewWindows"/>
     <addaction name="mnuViewPanels"/>
     <addaction name="separator"/>
@@ -3456,6 +3458,11 @@ QLabel[overrided=&quot;false&quot;] {
   <action name="actOverrideSpindle">
    <property name="text">
     <string>Spindle speed override</string>
+   </property>
+  </action>
+  <action name="actViewShop">
+   <property name="text">
+    <string>&amp;Shop view</string>
    </property>
   </action>
   <action name="actViewLockWindows">

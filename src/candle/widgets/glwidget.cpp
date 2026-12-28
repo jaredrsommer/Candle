@@ -46,6 +46,9 @@ GLWidget::GLWidget(QWidget *parent) : QOpenGLWidget(parent), m_shaderProgram(0)
 
     m_overlay = new Overlay(this);
 
+    m_clock.start();
+    connect(this, &QOpenGLWidget::frameSwapped, this, [=] { m_pacer.end(m_clock.elapsed()); });
+
     QTimer::singleShot(1000, this, &GLWidget::onFramesTimer);
 }
 
@@ -117,6 +120,60 @@ void GLWidget::fitDrawable(ShaderDrawable *drawable)
 
     updateProjection();
     updateView();
+}
+
+void GLWidget::fitBox(const QVector3D &low, const QVector3D &high)
+{
+    const double MARGIN = 1.1;
+    const double HALF = 0.25;           // tan of half the angle that updateProjection() shows
+
+    stopViewAnimation();
+
+    // The camera of updateView()
+    const QPointF ang = m_rot * M_PI / 180;
+    const QVector3D back(cos(ang.x()) * sin(ang.y()), sin(ang.x()), cos(ang.x()) * cos(ang.y()));
+    const QVector3D right(cos(ang.y()), 0, -sin(ang.y()));
+    const QVector3D up = QVector3D::crossProduct(back, right);
+    const double aspect = double(width()) / qMax(1, height());
+
+    m_viewLowerBounds = low;
+    m_viewUpperBounds = high;
+    m_lookAt = QVector3D((low.x() + high.x()) / 2, (low.z() + high.z()) / 2, -(low.y() + high.y()) / 2);
+
+    double wide = 0, tall = 0;
+    m_distance = 1;
+    for (int i = 0; i < 8; i++) {
+        const QVector3D corner(i & 1 ? high.x() : low.x(), i & 2 ? high.y() : low.y(), i & 4 ? high.z() : low.z());
+        const QVector3D way = QVector3D(corner.x(), corner.z(), -corner.y()) - m_lookAt;
+        const double x = fabs(QVector3D::dotProduct(way, right)), y = fabs(QVector3D::dotProduct(way, up));
+
+        wide = qMax(wide, 2 * x);
+        tall = qMax(tall, 2 * y);
+        m_distance = qMax(m_distance, qMax(x / aspect, y) * MARGIN / HALF + QVector3D::dotProduct(way, back));
+    }
+    // Without perspective updateProjection() takes these for what is to be seen
+    m_viewRanges = QVector3D(wide, tall, high.z() - low.z());
+
+    m_pan = QPointF();
+    m_zoom = 1;
+    m_moved = false;
+
+    updateProjection();
+    updateView();
+}
+
+QRectF GLWidget::onScreen(const QVector3D &low, const QVector3D &high) const
+{
+    QRectF box;
+    for (int i = 0; i < 8; i++) {
+        const QVector3D corner(i & 1 ? high.x() : low.x(), i & 2 ? high.y() : low.y(), i & 4 ? high.z() : low.z());
+        const QVector3D p = (m_projectionMatrix * m_viewMatrix).map(corner);
+        const QPointF point((p.x() + 1) / 2 * width(), (1 - p.y()) / 2 * height());
+        if (i == 0) box = QRectF(point, point);
+        box = QRectF(QPointF(qMin(box.left(), point.x()), qMin(box.top(), point.y())),
+            QPointF(qMax(box.right(), point.x()), qMax(box.bottom(), point.y())));
+    }
+    return box;
 }
 
 void GLWidget::updateModelBounds(ShaderDrawable *drawable)
@@ -199,6 +256,11 @@ bool GLWidget::updating() const
 void GLWidget::setUpdating(bool updating)
 {
     m_updating = updating;
+}
+
+void GLWidget::setInfoVisible(bool visible)
+{
+    m_infoVisible = visible;
 }
 
 bool GLWidget::vsync() const
@@ -324,6 +386,7 @@ void GLWidget::setIsometricView()
 }
 
 void GLWidget::beginViewAnimation() {
+    m_moved = true;
     m_rotAnimationStart = m_rot;
     m_animationFrame = 0;
     m_animateView = true;
@@ -357,6 +420,18 @@ void GLWidget::setFps(int fps)
     if (fps <= 0) return;
     m_targetFps = fps;
     setUpdatesEnabled(m_updatesEnabled);
+}
+
+void GLWidget::setPaced(bool paced)
+{
+    m_paced = paced;
+    // Starts the classic view's own way of drawing again: see paintGL()
+    update();
+}
+
+void GLWidget::setHurried(bool hurried)
+{
+    m_pacer.setHurried(hurried);
 }
 
 QTime GLWidget::estimatedTime() const
@@ -506,6 +581,8 @@ void GLWidget::updateView()
 
 void GLWidget::paintGL()
 {
+    m_pacer.begin(m_clock.elapsed());
+
     if (m_animateView) viewAnimation();
 
     // Segment counter
@@ -568,7 +645,8 @@ void GLWidget::paintGL()
 
     // Draw 2D
     m_vertices = vertices;
-    m_overlay->update();
+    // It is transparent, so this draws the next frame at once, whatever the timer says
+    if (!m_paced) m_overlay->update();
 
     m_frames++;
 }
@@ -596,6 +674,7 @@ void GLWidget::mouseMoveEvent(QMouseEvent *event)
         || (event->buttons() & Qt::LeftButton && !(event->modifiers() & Qt::ShiftModifier))) {
 
         stopViewAnimation();
+        m_moved = true;
 
         m_rot.setY(normalizeAngle(m_storedRot.y() - (event->pos().x() - m_lastPos.x()) * 0.5));
         m_rot.setX(m_storedRot.x() + (event->pos().y() - m_lastPos.y()) * 0.5);
@@ -609,6 +688,7 @@ void GLWidget::mouseMoveEvent(QMouseEvent *event)
     if ((event->buttons() & Qt::MiddleButton && event->modifiers() & Qt::ShiftModifier) 
         || event->buttons() & Qt::RightButton
         || (event->buttons() & Qt::LeftButton && (event->modifiers() & Qt::ShiftModifier))) {
+        m_moved = true;
         m_pan.setX(m_storedPan.x() - (event->pos().x() - m_lastPos.x()) * 1 / (double)width());
         m_pan.setY(m_storedPan.y() + (event->pos().y() - m_lastPos.y()) * 1 / (double)height());
 
@@ -618,6 +698,7 @@ void GLWidget::mouseMoveEvent(QMouseEvent *event)
 
 void GLWidget::wheelEvent(QWheelEvent *we)
 {
+    m_moved = true;
     if (we->angleDelta().manhattanLength() >= 120) {
         if (m_zoom > 0.1 && we->delta() < 0) {
             m_pan.setX(m_pan.x() - ((double)we->pos().x() / width() - 0.5 + m_pan.x()) * (1 - 1 / ZOOMSTEP));
@@ -656,6 +737,7 @@ bool GLWidget::event(QEvent *event)
             if (pinchGesture->state() == Qt::GestureStarted || pinchGesture->state() == Qt::GestureUpdated)
             {
                 m_gestureProcessing = true;
+                m_moved = true;
 
                 if ((m_zoom * pinchGesture->scaleFactor()) > 0.1 && (m_zoom * pinchGesture->scaleFactor()) < 10.0)
                 {
@@ -684,6 +766,7 @@ bool GLWidget::event(QEvent *event)
             if (panGesture->state() == Qt::GestureStarted || panGesture->state() == Qt::GestureUpdated)
             {
                 m_gestureProcessing = true;
+                m_moved = true;
 
                 m_pan.setX(m_pan.x() - (panGesture->delta().x()) * 1 / (double)width());
                 m_pan.setY(m_pan.y() + (panGesture->delta().y()) * 1 / (double)height());
@@ -703,7 +786,9 @@ bool GLWidget::event(QEvent *event)
 void GLWidget::timerEvent(QTimerEvent *te)
 {
     if (te->timerId() == m_timerPaint.timerId()) {
+        if (m_paced && !m_pacer.isDue(m_clock.elapsed())) return;
         update();
+        if (m_paced) m_overlay->update();
     } else {
         QOpenGLWidget::timerEvent(te);
     }

@@ -22,10 +22,21 @@ behaviour with motion over time, hold, jog, homing, offsets and alarms.
   --set N=VALUE   change a setting (repeatable); $32 is 0 here unless set
   --accept-m6     take M6 like some firmware does; stock Grbl answers error:20
   --control PORT  JSON lines, one request per line: {"alarm":1},
-                  {"error_on":"X5"}, {"get":"state"} (also mpos, received,
-                  spindle, wco, overflows, discarded (text a reset threw
-                  away), ov (override percentages) and
-                  realtime (real-time bytes received, without "?")
+                  {"error_on":"X5"}, {"mute":true} (obey but answer nothing,
+                  until false), {"damage":true} (the state in every status
+                  report is unreadable, until false; "position": the first
+                  number of its positions is),
+                  {"restart":true} (as after a power cut),
+                  {"disconnect":true}, {"speed":10}, {"lag":0.3} (answers
+                  take that many seconds to arrive), {"wco_every":30} (the
+                  offset is in every 30th report, and in the next one when it
+                  changed; default 1), {"get":"state"} (also
+                  mpos, received, spindle, wco, overflows, discarded (text a
+                  reset threw away), ov (override percentages),
+                  realtime (real-time bytes received, without "?"),
+                  marks (the same with the number of lines received before),
+                  times (the same with the time.monotonic() it arrived),
+                  reported (the state in the last status report)
   --home-sign X,Y,Z  direction of the homing switch per axis, 1 or -1
                   (default -1,-1,-1); travel runs from 0 towards it
   A port of 0 picks a free one; the "listening on" lines give the real port.
@@ -33,6 +44,7 @@ behaviour with motion over time, hold, jog, homing, offsets and alarms.
 
 import argparse
 import json
+import re
 import socket
 import socketserver
 import sys
@@ -83,9 +95,14 @@ class Machine:
         self.model = grblmodel.GrblModel({**MODEL_SETTINGS, **(overrides or {})},
                                          home_sign=home_sign, accept_m6=accept_m6)
         self.realtime = []  # real-time bytes seen, except the frequent "?"
+        self.times = []  # and when
         self.speed = speed
         self.lock = threading.Lock()
         self.client = None  # wfile of the connected sender
+        self.muted = False
+        self.damaged = False
+        self.lag = 0.0
+        self.late = []  # (when, text) still on the way to the sender
         self.overflows = 0
         self.last = time.monotonic()
 
@@ -94,10 +111,24 @@ class Machine:
         for line in lines:
             if not line.startswith("<"):  # status reports would flood the log
                 print(f"[sim] >> {line}", flush=True)
-        if lines and self.client:
+        if self.damaged == "position":
+            lines = [re.sub(r"(MPos|WCO):[^,.]*", r"\1:0#0", line) if line.startswith("<") else line
+                     for line in lines]
+        elif self.damaged:
+            lines = ["<#?" + line[3:] if line.startswith("<") else line for line in lines]
+        if lines and self.client and not self.muted:
+            self.late.append((time.monotonic() + self.lag,
+                              "".join(line + "\r\n" for line in lines).encode()))
+        self.deliver()
+
+    def deliver(self):
+        """Hand over what has been on its way for long enough."""
+        while self.late and self.late[0][0] <= time.monotonic():
+            data = self.late.pop(0)[1]
             try:
-                self.client.write("".join(line + "\r\n" for line in lines).encode())
-                self.client.flush()
+                if self.client:
+                    self.client.write(data)
+                    self.client.flush()
             except (OSError, ValueError):
                 self.client = None
 
@@ -116,7 +147,9 @@ class Machine:
     def receive(self, data):
         with self.lock:
             self.advance()
-            self.realtime += [b for b in data if b >= 0x80 or b in b"!~\x18"]
+            arrived = [b for b in data if b >= 0x80 or b in b"!~\x18"]
+            self.realtime += arrived
+            self.times += [(b, time.monotonic()) for b in arrived]
             while data:
                 seen = len(self.model.received)
                 try:
@@ -138,6 +171,21 @@ class Machine:
                 if not isinstance(request["error_on"], (str, type(None))):
                     return {"error": "error_on takes a string or null"}
                 self.model.error_on = request["error_on"]
+            elif "mute" in request:
+                self.muted = bool(request["mute"])
+            elif "damage" in request:
+                self.damaged = request["damage"]
+            elif "lag" in request:
+                self.lag = float(request["lag"])
+            elif "wco_every" in request:
+                self.model.wco_every = int(request["wco_every"])
+            elif "speed" in request:
+                self.speed = float(request["speed"])
+            elif "restart" in request:
+                self.send(self.model.restart())
+            elif "disconnect" in request:
+                if self.client:
+                    self.client._sock.shutdown(socket.SHUT_RDWR)
             else:
                 name = request.get("get")
                 if name == "overflows":
@@ -146,9 +194,12 @@ class Machine:
                     return {name: dict(self.model._ov)}
                 if name == "realtime":
                     return {name: list(self.realtime)}
+                if name == "times":
+                    return {name: list(self.times)}
                 if name == "wco":
                     return {name: self.model.wco()}
-                if name in ("state", "mpos", "received", "discarded", "spindle"):
+                if name in ("state", "mpos", "received", "discarded", "spindle", "marks",
+                            "reported"):
                     return {name: getattr(self.model, name)}
                 return {"error": "unknown request"}
             return {"ok": True}
@@ -200,6 +251,7 @@ class Handler(socketserver.StreamRequestHandler):
     def handle_model(self, machine):
         with machine.lock:
             machine.client = self.wfile
+            machine.late.clear()
         try:
             while True:
                 chunk = self.request.recv(4096)

@@ -44,6 +44,8 @@
 #include "connections/serialportconnection.h"
 #include "connections/telnetconnection.h"
 #include "connections/websocketconnection.h"
+#include "shopview/shopcontroller.h"
+#include "shopview/shopview.h"
 
 frmMain::frmMain(QWidget *parent) : QMainWindow(parent), ui(new Ui::frmMain)
 {
@@ -59,6 +61,7 @@ frmMain::frmMain(QWidget *parent) : QMainWindow(parent), ui(new Ui::frmMain)
 
     initVariables();
 
+    m_shop = new ShopController(this);
     m_settings = new frmSettings(this);
     m_about = new frmAbout(this);
     ui->setupUi(this);
@@ -95,6 +98,8 @@ frmMain::frmMain(QWidget *parent) : QMainWindow(parent), ui(new Ui::frmMain)
 
     // Event filter
     qApp->installEventFilter(this);
+
+    loadShopView();
 }
 
 void frmMain::initVariables()
@@ -414,6 +419,7 @@ void frmMain::initScriptEngine()
     sv.setProperty("importExtension", m_scriptEngine.newFunction(frmMain::importExtension));
     m_scriptEngine.globalObject().setProperty("script", sv);
     m_scriptEngine.setObjectName("global");
+    m_shop->addScriptEngine(&m_scriptEngine);
 
     connect(&m_scriptEngine, &QScriptEngine::signalHandlerException, this, &frmMain::onScriptException);
     connect(ui->fraScript, &frmScript::beforeScriptStart, this, &frmMain::onBeforeScriptStart);
@@ -943,7 +949,7 @@ void frmMain::on_cmdFileOpen_clicked()
 
 void frmMain::on_cmdFileSend_clicked()
 {
-    if (m_currentModel->rowCount() == 1) return;
+    if (m_shop->isOpeningFile() || m_currentModel->rowCount() == 1) return;
 
     on_cmdFileReset_clicked();
 
@@ -1005,6 +1011,8 @@ void frmMain::on_cmdFileAbort_clicked()
 
 void frmMain::on_cmdFileReset_clicked()
 {
+    if (m_shop->isOpeningFile()) return;
+
     m_fileCommandIndex = 0;
     m_fileProcessedCommandIndex = 0;
     m_lastDrawnLineIndex = 0;
@@ -1153,6 +1161,7 @@ void frmMain::on_cmdIsometric_clicked()
 void frmMain::on_cmdFit_clicked()
 {
     ui->glwVisualizer->fitDrawable(m_currentDrawer);
+    fitShopPicture(true);
 }
 
 void frmMain::on_cmdPerspective_toggled()
@@ -1203,6 +1212,15 @@ void frmMain::on_grpHeightMap_toggled(bool arg1)
 
 void frmMain::on_chkKeyboardControl_toggled(bool checked)
 {
+    if (checked) {
+        // Not while the shop view is open
+        if (m_shop->isActive()) {
+            ui->chkKeyboardControl->setChecked(false);
+            return;
+        }
+        m_shop->keyboardControlTicked();
+    }
+
     ui->grpJog->setProperty("overrided", checked);
     style()->unpolish(ui->grpJog);
     ui->grpJog->ensurePolished();
@@ -1211,7 +1229,7 @@ void frmMain::on_chkKeyboardControl_toggled(bool checked)
     if (checked) {
         sendCommand("$G", -2, m_settings->showUICommands());
     } else {
-        if (m_absoluteCoordinates) sendCommand("G90", -1, m_settings->showUICommands());
+        if (m_absoluteCoordinates && !m_shop->isActive()) sendCommand("G90", -1, m_settings->showUICommands());
     }
 
     if ((m_senderState != SenderTransferring) && (m_senderState != SenderStopping))
@@ -1496,7 +1514,7 @@ void frmMain::on_chkHeightMapUse_clicked(bool checked)
 
         ui->chkHeightMapUse->setChecked(false);
 
-        ui->glwVisualizer->setUpdatesEnabled(!isMinimized() && ui->dockVisualizer->isVisible());
+        ui->glwVisualizer->setUpdatesEnabled(!isMinimized() && visualizerVisible());
 
         return;
     } else {                                        // Restore original program
@@ -1530,7 +1548,7 @@ void frmMain::on_chkHeightMapUse_clicked(bool checked)
     // Update menu
     ui->actFileSaveTransformedAs->setVisible(checked);
 
-    ui->glwVisualizer->setUpdatesEnabled(!isMinimized() && ui->dockVisualizer->isVisible());
+    ui->glwVisualizer->setUpdatesEnabled(!isMinimized() && visualizerVisible());
 
     updateSliderProgramMaxValue();
 
@@ -1876,6 +1894,11 @@ void frmMain::on_tblProgram_customContextMenuRequested(const QPoint &pos)
     m_tableMenu->popup(ui->tblProgram->viewport()->mapToGlobal(pos));
 }
 
+void frmMain::on_actViewShop_triggered()
+{
+    setShopView(true);
+}
+
 void frmMain::on_mnuViewWindows_aboutToShow()
 {
     QAction *a;
@@ -1923,7 +1946,7 @@ void frmMain::on_mnuViewPanels_aboutToShow()
 
 void frmMain::on_dockVisualizer_visibilityChanged(bool visible)
 {
-    ui->glwVisualizer->setUpdatesEnabled(visible);
+    ui->glwVisualizer->setUpdatesEnabled(visible || isShopViewOpen());
 }
 
 void frmMain::on_sliProgram_valueChanged(int value)
@@ -1937,6 +1960,8 @@ void frmMain::on_sliProgram_valueChanged(int value)
 
 void frmMain::onConnectionDataReceived(QString data)
 {
+    m_shop->rawLine(data);
+
     // Filter prereset responses
     if (m_reseting) {
         if (!dataIsReset(data)) return;
@@ -2003,8 +2028,9 @@ void frmMain::onConnectionDataReceived(QString data)
             }
 
             // Test for job complete
-            if ((m_senderState == SenderStopping) &&
-                    ((state == DeviceIdle && m_deviceState == DeviceRun) || state == DeviceCheck))
+            if ((m_senderState == SenderStopping) && !m_shop->holdsSending() &&
+                    ((state == DeviceIdle && (m_deviceState == DeviceRun || m_shop->isAtRest()))
+                        || state == DeviceCheck))
             {
                 completeTransfer();
             }
@@ -2054,14 +2080,8 @@ void frmMain::onConnectionDataReceived(QString data)
             workOffset = QVector4D(wpx.cap(1).toDouble(), wpx.cap(2).toDouble(), wpx.cap(3).toDouble(),
                                     wpx.cap(4).toDouble());
 
-            m_machineBoundsDrawer->setTranslation(
-                -QVector3D(
-                    toMetric(workOffset.x()),
-                    toMetric(workOffset.y()),
-                    m_settings->referenceZPlus()
-                        ? toMetric(workOffset.z()) - m_settings->machineBounds().z()
-                        : toMetric(workOffset.z())
-                ));
+            m_boundsOffset = QVector3D(toMetric(workOffset.x()), toMetric(workOffset.y()), toMetric(workOffset.z()));
+            placeMachineBounds();
         }
 
         // Update work coordinates
@@ -2155,7 +2175,7 @@ void frmMain::onConnectionDataReceived(QString data)
                     }
                     m_currentDrawer->update(drawnLines);
 
-                    if (ui->chkAutoScroll->isChecked()) {
+                    if (ui->chkAutoScroll->isChecked() && !isShopViewOpen()) {
                         scrollToTableIndex(m_currentModel->index(processedCommandIndex, 0));
                     }
 
@@ -2195,7 +2215,10 @@ void frmMain::onConnectionDataReceived(QString data)
             updateControlsState();
 
             qApp->beep();
-            QMessageBox::information(this, qApp->applicationDisplayName(), tr("Sending file from SD card completed"));
+            if (!m_shop->isActive())
+                QMessageBox::information(this, qApp->applicationDisplayName(), tr("Sending file from SD card completed"));
+            else if (m_shop->state().screen == ShopState::Ready)    // and not stopped
+                m_shop->showMessage(tr("Sending file from SD card completed"), QString());
         }
 
         // Toolpath shadowing
@@ -2321,6 +2344,7 @@ void frmMain::onConnectionDataReceived(QString data)
 
                 // Take command from buffer
                 CommandAttributes ca = m_commands.takeFirst();
+                const int stops = m_shop->stops();
                 QTextBlock tb = ui->txtConsole->document()->findBlockByNumber(ca.consoleIndex);
                 QTextCursor tc(tb);
 
@@ -2515,7 +2539,7 @@ void frmMain::onConnectionDataReceived(QString data)
 
                         m_fileProcessedCommandIndex = ca.tableIndex;
 
-                        if (ui->chkAutoScroll->isChecked() && ca.tableIndex != -1) {
+                        if (ui->chkAutoScroll->isChecked() && ca.tableIndex != -1 && !isShopViewOpen()) {
                             scrollToTableIndex(m_currentModel->index(ca.tableIndex + 1, 0));
                         }
                     }
@@ -2535,6 +2559,9 @@ void frmMain::onConnectionDataReceived(QString data)
                                         + " < " + response + "\n");
 
                         m_senderErrorBox->setText(tr("Error message(s) received:\n") + errors);
+                        m_shop->setErrors(errors);
+                        if (m_shop->isActive() && !m_settings->showProgramCommands())
+                            ui->txtConsole->appendPlainText(errors.section('\n', -2, -2));
 
                         if (!holding) {
                             holding = true;         // Hold transmit while messagebox is visible
@@ -2543,24 +2570,29 @@ void frmMain::onConnectionDataReceived(QString data)
                             m_currentConnection->send("!");
                             m_senderErrorBox->checkBox()->setChecked(false);
                             qApp->beep();
-                            int result = m_senderErrorBox->exec();
+                            int result = askAboutError(errors);
 
                             holding = false;
                             errors.clear();
                             if (m_senderErrorBox->checkBox()->isChecked()) m_settings->setIgnoreErrors(true);
-                            if (result == QMessageBox::Ignore) {
+                            if (m_shop->jobEnded(stops)) {
+                                // Stopped meanwhile: neither release nor reset it
+                            } else if (result == QMessageBox::Ignore) {
                                 m_currentConnection->send("~");
-                            } else {
+                            } else if (result != QMessageBox::Ok) {
                                 grblReset();
                             }
                         }
                     }
 
                     // Check transfer complete (last row always blank, last command row = rowcount - 2)
-                    if ((m_fileProcessedCommandIndex == m_currentModel->rowCount() - 2) ||
+                    if (m_shop->jobEnded(stops))
+                    {
+                        // Stopped while the message box was open
+                    } else if ((m_fileProcessedCommandIndex == m_currentModel->rowCount() - 2) ||
                         uncomment.contains(QRegExp("(M0*2|M30)(?!\\d)")))
                     {
-                        if (m_deviceState == DeviceRun) {
+                        if (m_deviceState == DeviceRun || m_shop->waitsForIdle()) {
                             setSenderState(SenderStopping);
                         } else {
                             completeTransfer();
@@ -2580,30 +2612,38 @@ void frmMain::onConnectionDataReceived(QString data)
 
                     response.clear();
 
-                    if (m_settings->toolChangePause()) {
-                        QMessageBox::information(this, qApp->applicationDisplayName(),
-                            tr("Change tool and press 'Pause' button to continue job"));
-                    }
+                    // The shop view says it as long as it takes
+                    const auto tellPause = [this] {
+                        if (m_settings->toolChangePause() && !m_shop->isActive()) {
+                            QMessageBox::information(this, qApp->applicationDisplayName(),
+                                tr("Change tool and press 'Pause' button to continue job"));
+                        }
+                    };
+                    tellPause();
 
-                    if (m_settings->toolChangeUseCommands()) {
-                        if (m_settings->toolChangeUseCommandsConfirm()) {
+                    if (m_settings->toolChangeUseCommands() && !m_shop->jobEnded(stops)) {
+                        bool send = !m_settings->toolChangeUseCommandsConfirm();
+                        bool ask = !send;
+                        if (ask && m_shop->isActive()) {
+                            send = m_shop->askToolCommands();
+                            // Switched to the classic view meanwhile: that says and asks both itself
+                            ask = !send && !m_shop->isActive() && !m_shop->jobEnded(stops);
+                            if (ask) tellPause();
+                        }
+                        if (ask && !m_shop->jobEnded(stops)) {
                             QMessageBox box(this);
                             box.setIcon(QMessageBox::Information);
                             box.setText(tr("M6 command detected. Send tool change commands?\n"));
                             box.setWindowTitle(qApp->applicationDisplayName());
                             box.setStandardButtons(QMessageBox::Yes | QMessageBox::No);
                             box.setCheckBox(new QCheckBox(tr("Don't show again")));
-                            int res = box.exec();
+                            send = box.exec() == QMessageBox::Yes;
                             if (box.checkBox()->isChecked()) m_settings->setToolChangeUseCommandsConfirm(false);
-                            if (res == QMessageBox::Yes) {
-                                sendCommands(m_settings->toolChangeCommands());
-                            }
-                        } else {
-                            sendCommands(m_settings->toolChangeCommands());
                         }
+                        if (send && !m_shop->jobEnded(stops)) sendCommands(m_settings->toolChangeCommands());
                     }
 
-                    setSenderState(SenderChangingTool);
+                    if (!m_shop->jobEnded(stops)) setSenderState(SenderChangingTool);
                     updateControlsState();
                 }
                 if ((m_senderState == SenderChangingTool) && !m_settings->toolChangePause()
@@ -2613,7 +2653,7 @@ void frmMain::onConnectionDataReceived(QString data)
                 }
 
                 // Switch to pause mode
-                if ((m_senderState == SenderPausing) && m_commands.isEmpty()) {
+                if ((m_senderState == SenderPausing) && m_commands.isEmpty() && !m_shop->isAskingAboutError()) {
                     setSenderState(SenderPaused);
                     updateControlsState();
                 }
@@ -2707,6 +2747,8 @@ void frmMain::onConnectionErrorOccurred(QString error)
 
 void frmMain::onConnectionConnected()
 {
+    m_shop->connectionChanged();
+
     ui->txtStatus->setText(tr("Port opened"));
     ui->txtStatus->setStyleSheet(QString("background-color: palette(button); color: palette(text);"));
 
@@ -2744,6 +2786,8 @@ void frmMain::onConnectionConnected()
 
 void frmMain::onConnectionDisconnected()
 {
+    m_shop->connectionChanged();
+
     updateControlsState();
 }
 
@@ -2753,7 +2797,8 @@ void frmMain::onTimerConnection()
     {
         m_currentConnection->connect();
     }
-    else if (!m_homing/* && !m_reseting*/ && !ui->cmdHold->isChecked() && m_queue.length() == 0)
+    else if (!m_homing/* && !m_reseting*/ && !ui->cmdHold->isChecked() && m_queue.length() == 0
+        && !m_shop->stopping())
     {
         if (m_updateSpindleSpeed) {
             m_updateSpindleSpeed = false;
@@ -2771,6 +2816,7 @@ void frmMain::onTimerStateQuery()
     if (m_currentConnection->isConnected() && m_resetCompleted && m_statusReceived) {
         m_currentConnection->send("?");
         m_statusReceived = false;
+        m_shop->statusAsked();
     }
 
     ui->glwVisualizer->setBufferState(QString(tr("Buffer: %1 / %2 / %3")).arg(bufferLength()).arg(m_commands.length()).arg(m_queue.length()));
@@ -3140,10 +3186,11 @@ void frmMain::onActRecentFileTriggered()
 
 void frmMain::on_cmdFileSendFromLine_clicked()
 {
-    if (m_currentModel->rowCount() == 1) return;
+    if (m_shop->isOpeningFile() || m_currentModel->rowCount() == 1) return;
 
     //Line to start from
     int commandIndex = ui->tblProgram->currentIndex().row();
+    const int stops = m_shop->stops();
 
     // Set parser state
     if (m_settings->autoLine()) {
@@ -3153,8 +3200,9 @@ void frmMain::on_cmdFileSendFromLine_clicked()
             bool res = false;
             commands = QInputDialog::getMultiLineText(this, "",
                 tr("Following commands will be sent before selected line:\n"), commands, &res);
-            if (!res) return;
+            if (!res || m_shop->stops() != stops) return;
             sendCommands(commands, -1);
+            if (m_shop->stops() != stops) return;
         }
     }
 
@@ -3287,6 +3335,7 @@ void frmMain::onBeforeScriptStart(QScriptEngine &engine)
     sv.setProperty("importExtension", engine.newFunction(frmMain::importExtension));
     engine.globalObject().setProperty("script", sv);
     engine.setObjectName("script");
+    m_shop->addScriptEngine(&engine);
 
     // Delegate objects
     // App
@@ -3396,8 +3445,10 @@ void frmMain::updateHeightMapInterpolationDrawer(bool reset)
 
 void frmMain::placeVisualizerButtons()
 {
-    ui->cmdIsometric->move(ui->glwVisualizer->width() - ui->cmdIsometric->width() - 8, 8);
-    ui->cmdTop->move(ui->cmdIsometric->geometry().left() - ui->cmdTop->width() - 8, 8);
+    const int top = 8 + (isShopViewOpen() ? m_shopView->panelHeight() : 0);
+
+    ui->cmdIsometric->move(ui->glwVisualizer->width() - ui->cmdIsometric->width() - 8, top);
+    ui->cmdTop->move(ui->cmdIsometric->geometry().left() - ui->cmdTop->width() - 8, top);
     ui->cmdLeft->move(ui->glwVisualizer->width() - ui->cmdLeft->width() - 8, ui->cmdIsometric->geometry().bottom() + 8);
     ui->cmdFront->move(ui->cmdLeft->geometry().left() - ui->cmdFront->width() - 8, ui->cmdIsometric->geometry().bottom() + 8);
     ui->cmdFit->move(ui->glwVisualizer->width() - ui->cmdFit->width() - 8, ui->cmdLeft->geometry().bottom() + 8);
@@ -3512,6 +3563,8 @@ void frmMain::saveSettings()
     set.setValue("language", m_settings->language());
 
     set.endGroup();
+
+    saveShopView();
 }
 
 void frmMain::storeSettings()
@@ -3573,7 +3626,7 @@ void frmMain::storeSettings()
     set->setValue("fontSize", m_settings->fontSize());
     set->setValue("panelWidth", m_settings->panelWidth());
     set->setValue("theme", m_settings->theme());
-    set->setValue("keyboardControl", m_storedKeyboardControl);
+    set->setValue("keyboardControl", m_storedKeyboardControl || m_shop->keepsKeyboardControl());
 
     set->setValue("useStartCommands", m_settings->useStartCommands());
     set->setValue("startCommands", m_settings->startCommands());
@@ -3672,7 +3725,7 @@ void frmMain::storeSettings()
 
     set->setValue("hiddenPanels", hiddenPanels);
     set->setValue("collapsedPanels", collapsedPanels);
-    set->setValue("formState", saveState());
+    set->setValue("formState", saveLayout());
 
     // Save script variables
     QScriptEngine e;
@@ -3814,7 +3867,7 @@ void frmMain::restoreSettings()
     m_recentHeightmaps = set->value("recentHeightmaps", QStringList()).toStringList();
     m_lastFolder = set->value("lastFolder", QDir::homePath()).toString();
 
-    m_storedKeyboardControl = set->value("keyboardControl", false).toBool();
+    m_storedKeyboardControl = m_shop->keyboardControlLoaded(set->value("keyboardControl", false).toBool());
 
     auto steps = m_settings->jogSteps();
     steps.prepend(ui->cboJogStep->items().first());
@@ -4395,6 +4448,7 @@ void frmMain::loadPlugins()
             sv.setProperty("name", name);
             se->globalObject().setProperty("script", sv);
             se->setObjectName(p);
+            m_shop->addScriptEngine(se);
             connect(se, &QScriptEngine::signalHandlerException, this, &frmMain::onScriptException);
 
             // Delegate objects
@@ -4534,6 +4588,7 @@ void frmMain::loadPlugins()
 
 void frmMain::grblReset()
 {
+    m_shop->resetSent();
     m_currentConnection->send("\x18");
 
     setSenderState(SenderStopped);
@@ -4571,7 +4626,7 @@ frmMain::SendCommandResult frmMain::sendCommand(QString command, int tableIndex,
     // -2 - utility commands
     // -3 - utility commands
 
-    if (!m_currentConnection || !m_currentConnection->isConnected() || !m_resetCompleted)
+    if (!m_currentConnection || !m_currentConnection->isConnected() || !m_resetCompleted || m_shop->stopping())
         return SendDone;
 
     // Check command
@@ -4584,10 +4639,12 @@ frmMain::SendCommandResult frmMain::sendCommand(QString command, int tableIndex,
     }
 
     // Evaluate scripts in command
+    const int stops = m_shop->stops();
     if (tableIndex < 0) command = evaluateCommand(command);
+    if (m_shop->stops() != stops) return SendDone;      // Stopped while the script waited
 
     // Check evaluated command
-    if (command.isEmpty()) return SendEmpty;
+    if (command.isEmpty() || !m_shop->takesCommand(command)) return SendEmpty;
 
     // Place to queue if command buffer is full
     if ((bufferLength() + command.length() + 1) > BUFFERLENGTH) {
@@ -4640,15 +4697,17 @@ void frmMain::sendCommands(QString commands, int tableIndex)
 {
     QStringList list = commands.split("\n");
 
+    const int stops = m_shop->stops();
     bool q = m_queue.size();
     foreach (QString cmd, list) {
+        if (m_shop->stops() != stops) return;
         SendCommandResult r = sendCommand(cmd.trimmed(), tableIndex, m_settings->showUICommands(), q);
         if (r == SendDone || r == SendQueue) q = true;
     }
 }
 
 void frmMain::sendNextFileCommands() {
-    if (m_queue.length() > 0) return;
+    if (m_queue.length() > 0 || m_shop->holdsSending() || m_shop->jobEnded()) return;
 
     auto command = m_currentModel->commandAt(m_fileCommandIndex);
     static QRegExp M230("(M0*2|M30|M0*6)(?!\\d)");
@@ -4717,7 +4776,7 @@ void frmMain::updateParser()
         }
 
         // Add command to parser
-        gp->addCommand(args);
+        gp->addCommand(args, m_currentModel->commandAt(i));
 
         // Update table model
         m_currentModel->data()[i].state = GCodeItem::InQueue;
@@ -4738,6 +4797,7 @@ void frmMain::updateParser()
 
     viewParser->reset();
     viewParser->updateFromParser(gp, m_settings->arcPrecision(), m_settings->arcDegreeMode());
+    if (progress.wasCanceled()) viewParser->setIncomplete();
 
     QtConcurrent::run([=] { delete gp; });
 
@@ -4749,7 +4809,7 @@ void frmMain::updateParser()
 
     if (m_currentModel == &m_programModel) m_fileChanged = true;
 
-    ui->glwVisualizer->setUpdatesEnabled(!isMinimized() && ui->dockVisualizer->isVisible());
+    ui->glwVisualizer->setUpdatesEnabled(!isMinimized() && visualizerVisible());
 }
 
 void frmMain::updateParserInBackground()
@@ -4785,7 +4845,7 @@ void frmMain::updateParserInBackground()
             }
 
             // Add command to parser
-            gp->addCommand(args);
+            gp->addCommand(args, m_currentModel->commandAt(i));
 
             // Update table model
             m_currentModel->data()[i].state = GCodeItem::InQueue;
@@ -4893,6 +4953,8 @@ void frmMain::storeOffsetsVars(QString response)
 
 void frmMain::loadFile(QString fileName)
 {
+    if (!m_shop->takesFile()) return;
+
     {
         QFile file(fileName);
 
@@ -4982,6 +5044,8 @@ void frmMain::loadFile(QString fileName)
 
 void frmMain::loadFile(const QList<QString> &data)
 {
+    if (!m_shop->takesFile()) return;
+
     QSharedPointer<LoadSource> lines(new LoadSource);
     lines->list = data;
 
@@ -5038,7 +5102,9 @@ GcodeParser *frmMain::beginProgramLoad(QProgressDialog &progress, QByteArray &he
     m_programModel.setSource(source);
     m_programModel.data().reserve(lineCount);
 
-    progress.setWindowModality(Qt::WindowModal);
+    // Stop has to work in the shop view, which disables everything else meanwhile
+    progress.setWindowModality(isShopViewOpen() ? Qt::NonModal : Qt::WindowModal);
+    beginShopLoad(progress);
     progress.setFixedSize(progress.sizeHint());
     if (lineCount > PROGRESSMINLINES) {
         progress.show();
@@ -5050,6 +5116,7 @@ GcodeParser *frmMain::beginProgramLoad(QProgressDialog &progress, QByteArray &he
 
 void frmMain::finishProgramLoad(const QByteArray &headerState)
 {
+    endShopLoad();
     m_programModel.insertRow(m_programModel.rowCount());
     m_programLoading = false;
 
@@ -5070,10 +5137,11 @@ void frmMain::finishProgramLoad(const QByteArray &headerState)
     //  Update code drawer
     m_codeDrawer->update();
     ui->glwVisualizer->fitDrawable(m_codeDrawer);
-    ui->glwVisualizer->setUpdatesEnabled(!isMinimized() && ui->dockVisualizer->isVisible());
+    ui->glwVisualizer->setUpdatesEnabled(!isMinimized() && visualizerVisible());
 
     resetHeightmap();
     updateControlsState();
+    finishShopLoad();
 }
 
 void frmMain::loadFileLines(QSharedPointer<LoadSource> lines, int lineCount)
@@ -5092,7 +5160,8 @@ void frmMain::loadFileLines(QSharedPointer<LoadSource> lines, int lineCount)
 
     // Publish as the parser-update future so any other parser user waits
     // for the load via ensureParserUpdateNotRunning().
-    m_updateParserFuture = QtConcurrent::run([this, lines, lineCount, lazy, gp, cancel, &rowsLoaded] {
+    const bool shop = isShopViewOpen();
+    m_updateParserFuture = QtConcurrent::run([this, lines, lineCount, lazy, gp, cancel, shop, &rowsLoaded] {
         struct ParsedLine {
             QString trimmed;
             QList<QByteArray> args;
@@ -5162,7 +5231,7 @@ void frmMain::loadFileLines(QSharedPointer<LoadSource> lines, int lineCount)
 
             for (const ParsedLine &pl : chunk) {
                 if (pl.keep) {
-                    gp->addCommand(pl.args);
+                    gp->addCommand(pl.args, pl.trimmed);
 
                     if (lazy && pl.offset >= 0) {
                         // Text stays in the source file; only the span is stored.
@@ -5190,12 +5259,14 @@ void frmMain::loadFileLines(QSharedPointer<LoadSource> lines, int lineCount)
         // pattern as background parser updates).
         m_viewParser.updateFromParser(gp, m_settings->arcPrecision(), m_settings->arcDegreeMode(),
             [cancel]() { return cancel->load(std::memory_order_relaxed); });
+        if (shop) m_codeDrawer->prepare(&m_viewParser);
 
         QtConcurrent::run([gp] { delete gp; });
 
         return i;
     });
 
+    waitForShopLoad(progress, cancel, rowsLoaded);
     while (m_updateParserFuture.isRunning()) {
         QThread::msleep(20);
         if (progress.isVisible()) {
@@ -5208,6 +5279,7 @@ void frmMain::loadFileLines(QSharedPointer<LoadSource> lines, int lineCount)
     m_updateParserFuture.waitForFinished();
     progress.close();
 
+    if (cancel->load()) dropShopLoad();
     finishProgramLoad(headerState);
 }
 
@@ -5235,7 +5307,7 @@ void frmMain::loadFileLinesStream(std::function<bool(QString &, int &, int &)> n
             stripped = GcodePreprocessorUtils::removeComment(command);
             args = GcodePreprocessorUtils::splitCommand(stripped);
 
-            gp->addCommand(args);
+            gp->addCommand(args, command);
 
             item.command = trimmed.toUtf8();
             item.command.squeeze();
@@ -5257,12 +5329,26 @@ void frmMain::loadFileLinesStream(std::function<bool(QString &, int &, int &)> n
                 break;
         }
     }
+
+    auto cancel = std::make_shared<std::atomic<bool>>(progress.wasCanceled());
+    if (isShopViewOpen()) {
+        std::atomic_int rowsLoaded(i);
+        m_updateParserFuture = QtConcurrent::run([=] {
+            m_viewParser.updateFromParser(gp, m_settings->arcPrecision(), m_settings->arcDegreeMode(),
+                [cancel] { return cancel->load(); });
+            m_codeDrawer->prepare(&m_viewParser);
+            return i;
+        });
+        waitForShopLoad(progress, cancel, rowsLoaded);
+    }
     progress.close();
 
-    m_viewParser.updateFromParser(gp, m_settings->arcPrecision(), m_settings->arcDegreeMode());
+    if (!isShopViewOpen())
+        m_viewParser.updateFromParser(gp, m_settings->arcPrecision(), m_settings->arcDegreeMode());
 
     QtConcurrent::run([=] { delete gp; });
 
+    if (cancel->load()) dropShopLoad();
     finishProgramLoad(headerState);
 }
 
@@ -5625,6 +5711,8 @@ void frmMain::updateControlsState() {
         emit deviceStateChanged(-1);
     }
 
+    ui->actViewShop->setEnabled(!m_heightMapMode);
+
     this->setWindowTitle(m_programFileName.isEmpty()
         ? m_currentProfileName + " - " + qApp->applicationDisplayName()
         : m_programFileName.mid(m_programFileName.lastIndexOf("/") + 1) + " - " + m_currentProfileName
@@ -5944,7 +6032,7 @@ bool frmMain::eventFilter(QObject *obj, QEvent *event)
         }
 
         if ((m_senderState != SenderTransferring) && (m_senderState != SenderStopping)
-            && ui->chkKeyboardControl->isChecked() && !ev->isAutoRepeat())
+            && ui->chkKeyboardControl->isChecked() && !ev->isAutoRepeat() && m_shop->mayKeysJog())
         {
             static QList<QAction*> acts;
             if (acts.isEmpty()) acts << ui->actJogXMinus << ui->actJogXPlus
@@ -5988,7 +6076,7 @@ bool frmMain::eventFilter(QObject *obj, QEvent *event)
 
     // Visualizer updates
     if (obj == this && event->type() == QEvent::WindowStateChange) {
-        ui->glwVisualizer->setUpdatesEnabled(!isMinimized() && ui->dockVisualizer->isVisible());
+        ui->glwVisualizer->setUpdatesEnabled(!isMinimized() && visualizerVisible());
     }
 
     // Drag & drop panels
@@ -6257,7 +6345,7 @@ void frmMain::jogStep()
     if (ui->cboJogStep->currentText().toDouble() != 0) {
         QVector4D vec = m_jogVector * ui->cboJogStep->currentText().toDouble();
 
-        if (vec.length()) {
+        if (vec.length() && m_shop->mayJog()) {
             if (m_settings->axisAEnabled()) {
                 sendCommand(QString("$J=%1G91X%2Y%3Z%4A%5F%6")
                     .arg(m_settings->units() ? "G20" : "G21")
@@ -6278,12 +6366,50 @@ void frmMain::jogStep()
     }
 }
 
+double frmMain::holdJogDistance(const QVector4D &j)
+{
+    // Current machine coords
+    // TODO: get from boxes
+    QVector3D m(toMetric(m_storedVars.Mx()), toMetric(m_storedVars.My()), toMetric(m_storedVars.Mz()));
+
+    // Once homed the ends of travel are known
+    const MachineLimits &limits = m_shop->limits();
+    if (limits.ready()) return limits.jogDistance(j.toVector3D(), m, (limits.max() - limits.min()).length());
+
+    // Bounds
+    QVector3D b = m_settings->machineBounds();
+    // Distance to bounds
+    QVector3D t;
+    // Minimum distance to bounds
+    double d = 0;
+    if (m_settings->softLimitsEnabled()) {
+        t = QVector3D(j.x() * b.x() < 0 ? 0 - m.x() : b.x() - m.x(),
+                      j.y() * b.y() < 0 ? 0 - m.y() : b.y() - m.y(),
+                      j.z() * b.z() < 0 ? 0 - m.z() : b.z() - m.z());
+        for (int i = 0; i < 3; i++) if ((j[i] && (qAbs(t[i]) < d)) || (j[i] && !d)) d = qAbs(t[i]);
+        // Coords not aligned, add some bounds offset
+        double homingOffset = m_settings->deviceSettings().value(27, 1.0);
+        d -= (m_settings->units() ? toMetric(0.0005) : 0.005) + homingOffset;
+    } else {
+        for (int i = 0; i < 3; i++) if (j[i] && (qAbs(b[i]) > d)) d = qAbs(b[i]);
+    }
+
+    return d;
+}
+
 void frmMain::jogContinuous()
 {
     static bool block = false;
     static QVector4D v;
+    static int switches = 0;
 
     if ((ui->cboJogStep->currentText().toDouble() == 0) && !block) {
+
+        // The shop view was opened or closed: that jog is over
+        if (switches != m_shop->switches()) {
+            switches = m_shop->switches();
+            v = QVector4D();
+        }
 
         if (m_jogVector != v) {
             // Store jog vector before block
@@ -6301,34 +6427,20 @@ void frmMain::jogContinuous()
                     qApp->processEvents();
 
                 block = false;
+
+                // The same meanwhile: do not start the next jog
+                if (switches != m_shop->switches()) return;
             }
 
-            // Bounds
-            QVector3D b = m_settings->machineBounds();
-            // Current machine coords
-            // TODO: get from boxes
-            QVector3D m(toMetric(m_storedVars.Mx()), toMetric(m_storedVars.My()), toMetric(m_storedVars.Mz()));
-            // Distance to bounds
-            QVector3D t;
-            // Minimum distance to bounds
-            double d = 0;
-            if (m_settings->softLimitsEnabled()) {
-                t = QVector3D(j.x() * b.x() < 0 ? 0 - m.x() : b.x() - m.x(),
-                              j.y() * b.y() < 0 ? 0 - m.y() : b.y() - m.y(),
-                              j.z() * b.z() < 0 ? 0 - m.z() : b.z() - m.z());
-                for (int i = 0; i < 3; i++) if ((j[i] && (qAbs(t[i]) < d)) || (j[i] && !d)) d = qAbs(t[i]);
-                // Coords not aligned, add some bounds offset
-                double homingOffset = m_settings->deviceSettings().value(27, 1.0);
-                d -= (m_settings->units() ? toMetric(0.0005) : 0.005) + homingOffset;
-            } else {
-                for (int i = 0; i < 3; i++) if (j[i] && (qAbs(b[i]) > d)) d = qAbs(b[i]);
-            }
+            double d = holdJogDistance(j);
 
             // Jog vector
             QVector4D vec = j * toInches(d);
             vec.setW(j.w() * 360.0);
 
             if (vec.length()) {
+                if (!m_shop->mayJog()) return;     // asks again at the next report
+
                 if (m_settings->axisAEnabled()) {
                     sendCommand(QString("$J=%1G91X%2Y%3Z%4A%5F%6")
                         .arg(m_settings->units() ? "G20" : "G21")
@@ -6425,6 +6537,11 @@ void frmMain::completeTransfer()
 
     // Show message box
     qApp->beep();
+    if (m_shop->isActive()) {
+        m_timerStateQuery.setInterval(m_settings->queryStateTime());
+        m_shop->jobDone(ui->glwVisualizer->spendTime());
+        return;
+    }
     m_timerStateQuery.stop();
     m_timerConnection.stop();
 
@@ -6530,24 +6647,47 @@ void frmMain::processSettingsResponse(QString response)
     }
     if (set.contains(13)) m_settings->setUnits(set[13]);
     if (set.contains(20)) m_settings->setSoftLimitsEnabled(set[20]);
-    if (set.contains(22)) {
-        m_settings->setHomingEnabled(set[22]);
-        m_machineBoundsDrawer->setVisible(set[22]);
-    }
+    if (set.contains(22)) m_settings->setHomingEnabled(set[22]);
     if (set.contains(110)) m_settings->setRapidSpeed(set[110]);
     if (set.contains(120)) m_settings->setAcceleration(set[120]);
-    if (set.contains(130) && set.contains(131) && set.contains(132)
-            && set[130] > 0 && set[131] > 0 && set[132] > 0) {
-        m_settings->setMachineBounds(QVector3D(
-            m_settings->referenceXPlus() ? -set[130] : set[130],
-            m_settings->referenceYPlus() ? -set[131] : set[131],
-            m_settings->referenceZPlus() ? -set[132] : set[132]));
-        m_machineBoundsDrawer->setBorderRect(QRectF(0, 0,
-            m_settings->referenceXPlus() ? -set[130] : set[130],
-            m_settings->referenceYPlus() ? -set[131] : set[131]));
-    }
 
     m_settings->setDeviceSettings(set);
+    m_shop->settingsReceived();
+    updateMachineBounds();
+}
+
+void frmMain::updateMachineBounds()
+{
+    const QMap<int, float> &set = m_settings->deviceSettings();
+    const MachineLimits &limits = m_shop->limits();
+
+    if (m_shop->isActive())
+        m_machineBoundsDrawer->setVisible(limits.ready() && m_shop->isSizeKnown() && !m_programLoading);
+    else if (set.contains(22))
+        m_machineBoundsDrawer->setVisible(set[22]);
+
+    if (set.value(130) > 0 && set.value(131) > 0 && set.value(132) > 0) {
+        // Once homed the machine has shown on which side of zero its travel lies
+        const QVector3D low = limits.min();
+        const bool below[] = { limits.ready() ? low.x() < 0 : m_settings->referenceXPlus(),
+            limits.ready() ? low.y() < 0 : m_settings->referenceYPlus(),
+            limits.ready() ? low.z() < 0 : m_settings->referenceZPlus() };
+        const QVector3D bounds(below[0] ? -set[130] : set[130], below[1] ? -set[131] : set[131],
+            below[2] ? -set[132] : set[132]);
+
+        m_settings->setMachineBounds(bounds);
+        m_machineBoundsDrawer->setBorderRect(QRectF(0, 0, bounds.x(), bounds.y()));
+        // Not only with the next offset: Grbl repeats that in every 10th to 30th report
+        if (!Util::nIsNaN(m_boundsOffset)) placeMachineBounds();
+    }
+}
+
+void frmMain::placeMachineBounds()
+{
+    const double z = m_settings->machineBounds().z();
+    const bool below = m_shop->limits().ready() ? z < 0 : m_settings->referenceZPlus();
+    m_machineBoundsDrawer->setTranslation(-m_boundsOffset + QVector3D(0, 0, below ? z : 0));
+    fitShopPicture();
 }
 
 bool frmMain::actionLessThan(const QAction *a1, const QAction *a2)

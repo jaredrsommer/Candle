@@ -12,6 +12,7 @@
 #include <cmath>
 #include "pointsegment.h"
 #include "../utils/arena.h"
+#include "fitnotes.h"
 #include "gcodepreprocessorutils.h"
 #include "../utils/util.h"
 
@@ -36,7 +37,8 @@ public:
     void reset(const QVector3D &initialPoint = Util::nVector(),
         const QVector3D &initialAxes = Util::nVector());
     PointSegment *addCommand(QString command);
-    PointSegment *addCommand(const QList<QByteArray> &args);
+    // args as from splitCommand(removeComment(command)). For every line, also an empty one
+    PointSegment *addCommand(const QList<QByteArray> &args, const QString &command);
     QVector3D* getCurrentPoint();
     QList<PointSegment *> expandArc();
     QStringList preprocessCommands(QStringList commands);
@@ -46,6 +48,7 @@ public:
     double getTraverseSpeed() const;
     void setTraverseSpeed(double traverseSpeed);
     int getCommandNumber() const;
+    const FitNotes &notes() const { return m_notes; }
 
 private:
 
@@ -72,6 +75,7 @@ private:
     double m_lastSpeed;
     double m_traverseSpeed;
     double m_lastSpindleSpeed;
+    FitNotes m_notes;
     QVector3D m_lastSplinePQ;  // Last P,Q from previous G5 for auto-matching
 
     // The gcode.

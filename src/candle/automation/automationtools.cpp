@@ -5,6 +5,7 @@
 #include "../frmmain.h"
 #include "../ui_frmmain.h"
 #include "../connections/connection.h"
+#include "../shopview/shopcontroller.h"
 
 #include <QAbstractButton>
 #include <QAction>
@@ -26,6 +27,7 @@
 #include <QOpenGLWidget>
 #include <QPainter>
 #include <QPlainTextEdit>
+#include <QProgressBar>
 #include <QPointer>
 #include <QScreen>
 #include <QScrollBar>
@@ -303,6 +305,18 @@ QJsonObject AutomationTools::machineStateObject() const
             }
     }
 
+    // Machine outline, in work coordinates and millimetres
+    const QRectF border = m_main->m_machineBoundsDrawer->borderRect();
+    const QVector3D shift = m_main->m_machineBoundsDrawer->translation().column(3).toVector3D();
+    QJsonObject outline;
+    outline["visible"] = m_main->m_machineBoundsDrawer->visible();
+    outline["left"] = border.left() + shift.x();
+    outline["right"] = border.right() + shift.x();
+    outline["front"] = border.top() + shift.y();
+    outline["back"] = border.bottom() + shift.y();
+    outline["z"] = shift.z();
+    state["outline"] = outline;
+
     state["program"] = programSummaryObject();
     return state;
 }
@@ -325,6 +339,81 @@ QJsonObject AutomationTools::programSummaryObject() const
     program["lowerBounds"] = lower;
     program["upperBounds"] = upper;
     return program;
+}
+
+QJsonObject AutomationTools::shopStateObject() const
+{
+    static const QMap<int, QString> screens {
+        { ShopState::Disconnected, "Disconnected" }, { ShopState::Locked, "Locked" },
+        { ShopState::Ready, "Ready" }, { ShopState::Homing, "Homing" },
+        { ShopState::Jogging, "Jogging" }, { ShopState::Cutting, "Cutting" },
+        { ShopState::Pausing, "Pausing" }, { ShopState::Paused, "Paused" },
+        { ShopState::ChangingTool, "ChangingTool" }, { ShopState::Stopping, "Stopping" },
+        { ShopState::Stopped, "Stopped" }, { ShopState::Alarm, "Alarm" },
+        { ShopState::RunningFromSd, "RunningFromSd" }
+    };
+    const ShopState s = m_main->m_shop->state();
+
+    QJsonObject work, machine;
+    work["x"] = s.work.x(); work["y"] = s.work.y(); work["z"] = s.work.z();
+    machine["x"] = s.machine.x(); machine["y"] = s.machine.y(); machine["z"] = s.machine.z();
+
+    QJsonObject state;
+    state["active"] = m_main->m_shop->isActive();
+    state["screen"] = screens.value(s.screen);
+    state["work"] = work;
+    state["machine"] = machine;
+    state["homed"] = s.homed;
+    state["unlocked"] = s.unlocked;
+    state["sizeKnown"] = s.sizeKnown;
+    state["limitsKnown"] = s.limitsKnown;
+    state["fit"] = s.fit;
+    state["fitProblem"] = s.fitProblem;
+    state["zeroInReach"] = s.zeroInReach;
+    state["stale"] = s.stale;
+    state["loading"] = s.loading;
+    state["jogStep"] = s.jogStep;
+    state["jogSpeed"] = s.jogSpeed;
+    state["hasProgram"] = s.hasProgram;
+    state["file"] = s.file;
+    state["coordinateSystem"] = s.coordinateSystem;
+    state["notice"] = s.notice;
+    state["alarm"] = s.alarm;
+    state["line"] = s.line;
+    state["lines"] = s.lines;
+    state["elapsed"] = s.elapsed.toString("hh:mm:ss");
+    state["remaining"] = s.remaining.toString("hh:mm:ss");
+    static const char *const panels[] = { "", "Alarm", "Error", "ToolCommands", "Waiting", "ToolChange", "Message" };
+    state["panel"] = panels[s.panel];
+    state["job"] = s.job;
+    state["message"] = (s.messageTitle + '\n' + s.messageText).trimmed();
+    state["errors"] = s.panel == ShopState::ErrorPanel ? s.errors : QString();
+
+    // Where the job and the outline are in the picture, in its pixels: left, top, right, bottom
+    if (m_main->isShopViewOpen() && !s.loading) {
+        const GLWidget *view = m_main->ui->glwVisualizer;
+        const QList<QVector3D> corners = m_main->shopPicture();
+        QJsonArray boxes;
+        for (int i = 0; i + 1 < corners.count(); i += 2) {
+            const QRectF box = view->onScreen(corners.at(i), corners.at(i + 1));
+            boxes.append(QJsonArray { box.left(), box.top(), box.right(), box.bottom() });
+        }
+        state["picture"] = QJsonObject { { "width", view->width() }, { "height", view->height() }, { "boxes", boxes } };
+    }
+    state["feedOverride"] = s.feedOverride;
+    state["spindleOverride"] = s.spindleOverride;
+
+    const QPair<const char*, bool> actions[] = {
+        { "home", s.mayHome }, { "unlock", s.mayUnlock }, { "start", s.mayStart },
+        { "pause", s.mayPause }, { "resume", s.mayResume }, { "stop", s.mayStop },
+        { "jog", s.mayJog }, { "zero", s.mayZero }, { "goToXY0", s.mayGoToXY0 },
+        { "raiseZ", s.mayRaiseZ }, { "override", s.mayOverride }, { "open", s.mayOpen },
+        { "skip", s.maySkip }
+    };
+    QJsonArray may;
+    for (const auto &action : actions) if (action.second) may.append(action.first);
+    state["may"] = may;
+    return state;
 }
 
 // ---------------------------------------------------------------------------
@@ -454,6 +543,10 @@ QJsonArray AutomationTools::toolList() const
         path["type"] = "string";
         path["description"] = "Absolute path to a G-code file.";
         props["path"] = path;
+        QJsonObject wait;
+        wait["type"] = "boolean";
+        wait["description"] = "false: answer at once, and load while other tools go on (default true).";
+        props["wait"] = wait;
         tools.append(toolDesc("file_load",
             "Load a G-code file into the program editor and visualizer.", props,
             QStringList() << "path"));
@@ -588,6 +681,38 @@ QJsonArray AutomationTools::toolList() const
         tools.append(toolDesc("screenshot",
             "PNG screenshot returned as image content (visualizer included) and saved to a file.", props));
     }
+    {
+        QJsonObject props;
+        tools.append(toolDesc("shop_state",
+            "What the shop view shows: screen, positions, homed, alarm, notice, progress.", props));
+    }
+    {
+        QJsonObject props;
+        QJsonObject action;
+        action["type"] = "string";
+        action["enum"] = QJsonArray() << "activate" << "deactivate" << "home" << "unlock" << "start"
+            << "pause" << "resume" << "stop" << "jogStart" << "jogEnd" << "setStep" << "setJogSpeed"
+            << "zero" << "goToXY0" << "raiseZ";
+        props["action"] = action;
+        QJsonObject axis;
+        axis["type"] = "number";
+        axis["description"] = "jogStart: direction of this axis, -1, 0 or 1.";
+        props["x"] = axis;
+        props["y"] = axis;
+        props["z"] = axis;
+        QJsonObject value;
+        value["type"] = "number";
+        value["description"] = "setStep: mm, 0 for Hold, which jogs until jogEnd. setJogSpeed: 0 to 2.";
+        props["value"] = value;
+        QJsonObject axes;
+        axes["type"] = "string";
+        axes["description"] = "zero: such as \"X0 Y0\".";
+        props["axes"] = axes;
+        tools.append(toolDesc("shop_action",
+            QString::fromLatin1("Press a button of the shop view. As there, an action that does not fit "
+            "the current screen does nothing: see shop_state.") + QLatin1String(motionWarning), props,
+            QStringList() << "action"));
+    }
 
     return tools;
 }
@@ -607,7 +732,7 @@ static QString jsonCompact(const QJsonValue &value)
 void AutomationTools::call(const QString &tool, const QJsonObject &args, ResultCallback done)
 {
     static const QStringList motionTools = {
-        "gcode_send", "jog", "motion_control", "job_control", "ui_mouse"
+        "gcode_send", "jog", "motion_control", "job_control", "ui_mouse", "shop_action"
     };
     static const QStringList safeWidgets = {
         "cmdTop", "cmdFront", "cmdLeft", "cmdIsometric", "cmdFit", "cmdPerspective", "cmdClearConsole"
@@ -616,7 +741,7 @@ void AutomationTools::call(const QString &tool, const QJsonObject &args, ResultC
 
     if (motionTools.contains(tool) && !m_allowMotion) {
         done(textContent("Motion tools are locked. Restart Candle with --mcp-allow-motion "
-            "to enable gcode_send/jog/motion_control/job_control/ui_mouse."), true);
+            "to enable gcode_send/jog/motion_control/job_control/ui_mouse/shop_action."), true);
         return;
     }
 
@@ -817,6 +942,10 @@ void AutomationTools::call(const QString &tool, const QJsonObject &args, ResultC
             return;
         }
         if (action == "resume") {
+            if (!m_main->m_shop->takesRuntimeCommand("~")) {
+                done(textContent("Not now: a stop is under way or a file is being opened."), true);
+                return;
+            }
             m_main->m_currentConnection->send("~");
             done(textContent("Resume sent."), false);
             return;
@@ -843,6 +972,11 @@ void AutomationTools::call(const QString &tool, const QJsonObject &args, ResultC
             return;
         }
 
+        if (m_main->m_shop->isOpeningFile() && action != "abort") {
+            done(textContent("Not now: a file is being opened."), true);
+            return;
+        }
+
         if (!button->isEnabled()) {
             done(textContent(QString("'%1' is not available: %2")
                 .arg(action, !isConnected() ? "not connected" :
@@ -857,6 +991,51 @@ void AutomationTools::call(const QString &tool, const QJsonObject &args, ResultC
         return;
     }
 
+    if (tool == "shop_state") {
+        done(textContent(jsonCompact(shopStateObject())), false);
+        return;
+    }
+
+    if (tool == "shop_action") {
+        static const QMap<QString, void (ShopController::*)()> actions {
+            { "home", &ShopController::home }, { "unlock", &ShopController::unlock },
+            { "start", &ShopController::start }, { "pause", &ShopController::pause },
+            { "resume", &ShopController::resume }, { "stop", &ShopController::stop },
+            { "jogEnd", &ShopController::jogEnd }, { "goToXY0", &ShopController::goToXY0 },
+            { "raiseZ", &ShopController::raiseZ }, { "skip", &ShopController::skipError },
+            { "closeMessage", &ShopController::closeMessage }
+        };
+        static const QStringList withValue { "jogStart", "setStep", "setJogSpeed", "zero", "toolCommands" };
+        ShopController *shop = m_main->m_shop;
+        QString action = args.value("action").toString();
+
+        if (action == "activate" || action == "deactivate") {
+            shop->setActive(action == "activate");
+        } else if (!actions.contains(action) && !withValue.contains(action)) {
+            done(textContent("Unknown action (use " + (QStringList() << "activate" << "deactivate"
+                << actions.keys() << withValue).join('/') + ")."), true);
+            return;
+        } else if (!shop->isActive()) {
+            done(textContent("The shop view is not active."), true);
+            return;
+        } else if (action == "jogStart") {
+            shop->jogStart(QVector3D(args.value("x").toDouble(), args.value("y").toDouble(),
+                args.value("z").toDouble()));
+        } else if (action == "setStep") {
+            shop->setStep(args.value("value").toDouble(-1));
+        } else if (action == "setJogSpeed") {
+            shop->setJogSpeed(args.value("value").toInt(-1));
+        } else if (action == "zero") {
+            shop->zero(args.value("axes").toString());
+        } else if (action == "toolCommands") {
+            shop->answerToolCommands(args.value("value").toInt() == 1);
+        } else {
+            (shop->*actions.value(action))();
+        }
+        done(textContent(jsonCompact(shopStateObject())), false);
+        return;
+    }
+
     if (tool == "file_load") {
         QString path = args.value("path").toString();
         QFileInfo info(path);
@@ -864,7 +1043,17 @@ void AutomationTools::call(const QString &tool, const QJsonObject &args, ResultC
             done(textContent("File not found: " + path), true);
             return;
         }
-        m_main->loadFile(info.absoluteFilePath());
+        if (!m_main->m_shop->takesFile()) {
+            done(textContent("Not now: a job is running or a file is being opened."), true);
+            return;
+        }
+        const QString file = info.absoluteFilePath();
+        if (!args.value("wait").toBool(true)) {
+            QTimer::singleShot(0, m_main, [this, file]() { m_main->loadFile(file); });
+            done(textContent("Opening. See 'loading' of shop_state."), false);
+            return;
+        }
+        m_main->loadFile(file);
         done(textContent(jsonCompact(programSummaryObject())), false);
         return;
     }
@@ -1052,9 +1241,13 @@ void AutomationTools::call(const QString &tool, const QJsonObject &args, ResultC
                 node["value"] = s->value();
             } else if (QSlider *sl = qobject_cast<QSlider*>(w)) {
                 node["value"] = sl->value();
+            } else if (QProgressBar *p = qobject_cast<QProgressBar*>(w)) {
+                node["value"] = p->value();
+                node["maximum"] = p->maximum();
             }
 
             if (!w->isEnabled()) node["enabled"] = false;
+            if (w->hasFocus()) node["focus"] = true;
             if (hidden) node["visible"] = false;
             if (w->isWindow() && !w->windowTitle().isEmpty()) node["title"] = w->windowTitle();
 
@@ -1515,8 +1708,11 @@ void AutomationTools::runGcode(const QStringList &commands, int waitMs, ResultCa
 {
     int base = consoleLineCount();
 
-    foreach (const QString &command, commands)
+    const int stops = m_main->m_shop->stops();
+    foreach (const QString &command, commands) {
+        if (m_main->m_shop->stops() != stops) break;    // while a script in a command waited
         m_main->sendCommand(command, -1, true, false);
+    }
 
     if (waitMs <= 0) {
         QJsonObject out;

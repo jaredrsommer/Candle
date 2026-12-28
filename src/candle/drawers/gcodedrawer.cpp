@@ -3,6 +3,17 @@
 
 #include "gcodedrawer.h"
 
+namespace {
+
+const char *const OUTSIDECOLOR = "#c9382b";
+const int OUTSIDETYPE = 4;      // in getSegmentType()
+
+// Parts outside that are shorter than this (mm) get a dot of this size (pixels)
+const float DOTLENGTH = 3;
+const float DOTSIZE = 5;
+
+}
+
 GcodeDrawer::GcodeDrawer() : QObject()
 {   
     m_geometryUpdated = false;
@@ -24,6 +35,7 @@ void GcodeDrawer::update()
 {
     m_indexes.clear();
     m_geometryUpdated = false;
+    m_usePrepared = false;
     ShaderDrawable::update();
 }
 
@@ -37,7 +49,9 @@ bool GcodeDrawer::updateData()
 {
     switch (m_drawMode) {
     case GcodeDrawer::Vectors:
-        if (m_indexes.isEmpty()) return prepareVectors(); else return updateVectors();
+        // All that is prepared comes first: the indexes are about places in it
+        if (m_indexes.isEmpty() || m_usePrepared || (m_lineLimit && !m_geometryUpdated)) return prepareVectors();
+        else return updateVectors();
     case GcodeDrawer::Raster:
         if (m_indexes.isEmpty()) return prepareRaster(); else return updateRaster();
     default:
@@ -93,10 +107,63 @@ bool GcodeDrawer::prepareVectors()
         m_texture = nullptr;
     }
 
-    auto *lineSegments = m_viewParser->getLineSegments();
+    m_geometryUpdated = true;
+
+    if (m_usePrepared)
+    {
+        // The indexes stay for the next update: what they stand for came after prepare()
+        m_lines.swap(m_preparedLines);
+        m_start = m_preparedStart;
+        m_end = m_preparedEnd;
+        m_usePrepared = false;
+
+        return true;
+    }
+
+    makeVectors(m_viewParser, m_lines, m_start, m_end);
+    if (m_showOutside) makeDots();
+    m_indexes.clear();
+
+    return true;
+}
+
+void GcodeDrawer::prepare(GcodeViewParse *viewParser)
+{
+    m_preparedLines.clear();
+    m_preparedStart = Util::nVector();
+    m_preparedEnd = Util::nVector();
+    if (m_drawMode == GcodeDrawer::Vectors)
+        makeVectors(viewParser, m_preparedLines, m_preparedStart, m_preparedEnd);
+}
+
+void GcodeDrawer::usePrepared()
+{
+    m_usePrepared = m_drawMode == GcodeDrawer::Vectors;
+}
+
+void GcodeDrawer::makeVectors(GcodeViewParse *viewParser, QVector<VertexData> &lines, QVector3D &start, QVector3D &end)
+{
+    auto *lineSegments = viewParser->getLineSegments();
     bool isFirstPointAdded = false;
     int lineSegmentsCount = lineSegments->count();
     VertexData vertex;
+    bool simplify = m_simplify;
+    double precision = m_simplifyPrecision;
+    // Drawn last, or the others would cover the short ones
+    QVector<VertexData> outsideLines;
+
+    // Fewer lines, and with them less precise ones, if there are too many
+    if (m_lineLimit && lineSegmentsCount > m_lineLimit)
+    {
+        double length = 0;
+        for (int i = 1; i < lineSegmentsCount; i++)
+        {
+            const double segment = getSegmentLength(&lineSegments->operator[](i));
+            if (!qIsNaN(segment)) length += segment;
+        }
+        precision = simplify ? qMax(precision, length / m_lineLimit) : length / m_lineLimit;
+        simplify = true;
+    }
 
     for (int i = 0; i < lineSegmentsCount; i++)
     {
@@ -110,9 +177,9 @@ bool GcodeDrawer::prepareVectors()
                 continue;
 
             // Store toolpath first point
-            m_start = lineSegmentBegin->getEnd();
-            if (m_ignoreZ || qIsNaN(m_start.z()))
-                m_start.setZ(0);
+            start = lineSegmentBegin->getEnd();
+            if (m_ignoreZ || qIsNaN(start.z()))
+                start.setZ(0);
 
             isFirstPointAdded = true;
 
@@ -130,13 +197,15 @@ bool GcodeDrawer::prepareVectors()
             vertex.type = VertexDataTypeLine;
         }
 
-        // Store vertex index
-        lineSegmentBegin->setVertexIndex(m_lines.count());
-
         // Simplify geometry
         auto lineSegmentType = getSegmentType(lineSegmentBegin);
 
-        if (m_simplify && i < lineSegmentsCount - 1)
+        // Store vertex index. Of those outside it is known only at the end
+        const bool outside = lineSegmentType & OUTSIDETYPE;
+        const int vertexIndex = outside ? -2 - outsideLines.count() : lines.count();
+        lineSegmentBegin->setVertexIndex(vertexIndex);
+
+        if (simplify && i < lineSegmentsCount - 1)
         {
             double length = getSegmentLength(lineSegmentBegin);
             LineSegment *lineSegment;
@@ -148,11 +217,16 @@ bool GcodeDrawer::prepareVectors()
                     break;
 
                 length += getSegmentLength(lineSegment);
-                if (length > m_simplifyPrecision)
+                if (length > precision)
+                    break;
+
+                // There and back would become nothing at all
+                if (outside && (lineSegment->getEnd() - lineSegmentBegin->getStart()).lengthSquared()
+                        < (lineSegmentEnd->getEnd() - lineSegmentBegin->getStart()).lengthSquared())
                     break;
 
                 lineSegmentEnd = lineSegment;
-                lineSegmentEnd->setVertexIndex(m_lines.count());
+                lineSegmentEnd->setVertexIndex(vertexIndex);
                 i = j;
             }
         }
@@ -164,27 +238,56 @@ bool GcodeDrawer::prepareVectors()
         vertex.position = lineSegmentBegin->getStart();
         if (m_ignoreZ || qIsNaN(vertex.position.z()))
             vertex.position.setZ(0);
-        m_lines.append(vertex);
+        (outside ? outsideLines : lines).append(vertex);
 
         // Line end
         vertex.position = lineSegmentEnd->getEnd();
         if (m_ignoreZ || qIsNaN(vertex.position.z()))
             vertex.position.setZ(0);
-        m_lines.append(vertex);
+        (outside ? outsideLines : lines).append(vertex);
 
         // Store last toolpath point
         if (i == lineSegmentsCount - 1)
         {
-            m_end = lineSegmentEnd->getEnd();
-            if (m_ignoreZ || qIsNaN(m_end.z()))
-                m_end.setZ(0);            
+            end = lineSegmentEnd->getEnd();
+            if (m_ignoreZ || qIsNaN(end.z()))
+                end.setZ(0);            
         }
     }
 
-    m_geometryUpdated = true;
-    m_indexes.clear();
+    if (outsideLines.isEmpty()) return;
+    for (LineSegment &segment : *lineSegments)
+        if (segment.vertexIndex() < -1) segment.setVertexIndex(lines.count() - 2 - segment.vertexIndex());
+    lines += outsideLines;
+}
 
-    return true;
+// Without them a job that is only a little too big would show nothing red
+void GcodeDrawer::makeDots()
+{
+    const QVector<LineSegment> &segments = *m_viewParser->getLineSegments();
+
+    m_dots.clear();
+    // The first one is not drawn
+    for (int i = 1; i < segments.count(); i++) {
+        if (!segments.at(i).isOutside()) continue;
+
+        const int first = i;
+        QVector3D low = segments.at(i).getStart(), high = low;
+        for (; i < segments.count() && segments.at(i).isOutside(); i++) {
+            low = Util::nMin(low, segments.at(i).getEnd());
+            high = Util::nMax(high, segments.at(i).getEnd());
+        }
+        if ((high - low).length() >= DOTLENGTH) continue;
+
+        VertexData dot;
+        dot.type = VertexDataTypePoint;
+        dot.data = QVector3D(DOTSIZE, 0, 0);
+        dot.color = getSegmentColorVector(const_cast<LineSegment*>(&segments.at(first)));
+        dot.position = segments.at(first).getEnd();
+        if (m_ignoreZ || qIsNaN(dot.position.z())) dot.position.setZ(0);
+        m_points.append(dot);
+        m_dots.append(first);
+    }
 }
 
 bool GcodeDrawer::updateVectors()
@@ -210,7 +313,7 @@ bool GcodeDrawer::updateVectors()
 
         auto vertexIndex = list->at(i).vertexIndex();
 
-        if (vertexIndex >= 0)
+        if (vertexIndex >= 0 && vertexIndex + 1 < m_lines.count())
         {
             // Update vertex data
             auto color = getSegmentColorVector(&list->operator[](i));
@@ -239,6 +342,13 @@ bool GcodeDrawer::updateVectors()
             m_lines.data() + firstVertexIndex
         );
     }
+
+    // The dots are drawn over, too
+    for (int i = 0; i < m_points.count() && i < m_dots.count(); i++)
+        m_points[i].color = getSegmentColorVector(&list->operator[](m_dots.at(i)));
+    if (isVbo && !m_points.isEmpty())
+        glBufferSubData(GL_ARRAY_BUFFER, (m_triangles.count() + m_lines.count()) * sizeof(VertexData),
+            m_points.count() * sizeof(VertexData), m_points.constData());
 
     m_indexes.clear();
 
@@ -373,6 +483,7 @@ QColor GcodeDrawer::getSegmentColor(LineSegment *segment)
 {
     if (segment->isHighlight()) return m_colorHighlight;//QVector3D(0.57, 0.51, 0.9);
     else if (segment->isDrawn()) return m_colorDrawn;//QVector3D(0.85, 0.85, 0.85);
+    else if (m_showOutside && segment->isOutside()) return QColor(OUTSIDECOLOR);
     else if (segment->isFastTraverse()) return m_colorNormal;// QVector3D(0.0, 0.0, 0.0);
     else if (segment->isZMovement()) return m_colorZMovement;//QVector3D(1.0, 0.0, 0.0);
     else if (m_grayscaleSegments) switch (m_grayscaleCode) {
@@ -386,7 +497,8 @@ QColor GcodeDrawer::getSegmentColor(LineSegment *segment)
 
 int GcodeDrawer::getSegmentType(LineSegment* segment)
 {
-    return segment->isFastTraverse() + segment->isZMovement() * 2;
+    return segment->isFastTraverse() + segment->isZMovement() * 2
+        + (m_showOutside && segment->isOutside() ? OUTSIDETYPE : 0);
 }
 
 float GcodeDrawer::getSegmentLength(LineSegment* segment)
@@ -444,6 +556,11 @@ double GcodeDrawer::simplifyPrecision() const
 void GcodeDrawer::setSimplifyPrecision(double simplifyPrecision)
 {
     m_simplifyPrecision = simplifyPrecision;
+}
+
+void GcodeDrawer::setLineLimit(int lines)
+{
+    m_lineLimit = lines;
 }
 
 bool GcodeDrawer::geometryUpdated()

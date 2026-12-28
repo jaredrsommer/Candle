@@ -6,10 +6,12 @@
 
 #include <QOpenGLWidget>
 #include <QOpenGLFunctions>
+#include <QElapsedTimer>
 #include <QTimer>
 #include <QTime>
 #include "../drawers/shaderdrawable.h"
 #include "overlay.h"
+#include "framepacer.h"
 
 class GLWidget : public QOpenGLWidget, protected QOpenGLFunctions
 {
@@ -20,6 +22,10 @@ public:
     void addDrawable(ShaderDrawable *drawable);
     void updateModelBounds(ShaderDrawable *drawable);
     void fitDrawable(ShaderDrawable *drawable = NULL);
+    // All of a box, as it is seen from the present side. isMoved(): not any more, by the user
+    void fitBox(const QVector3D &low, const QVector3D &high);
+    bool isMoved() const { return m_moved; }
+    QRectF onScreen(const QVector3D &low, const QVector3D &high) const;     // of a box, in pixels
     bool antialiasing() const;
     void setAntialiasing(bool antialiasing);
 
@@ -37,8 +43,15 @@ public:
     void setFrontView();
     void setLeftView();
 
+    void setInfoVisible(bool visible);      // the texts in the corners
+
     int fps();
     void setFps(int fps);
+
+    // Paced: no more frames than that, and after a slow one a rest for the event loop.
+    // Hurried: no slow ones at all
+    void setPaced(bool paced);
+    void setHurried(bool hurried);
 
     QString parserStatus() const;
     void setParserStatus(const QString &parserStatus);
@@ -163,6 +176,12 @@ private:
     Overlay *m_overlay;
 
     bool m_updating;
+    bool m_infoVisible = true;
+    bool m_moved = false;
+
+    bool m_paced = false;
+    FramePacer m_pacer;
+    QElapsedTimer m_clock;
 
 protected:
     void initializeGL() override;

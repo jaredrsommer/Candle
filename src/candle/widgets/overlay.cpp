@@ -49,7 +49,8 @@ void Overlay::paintEvent(QPaintEvent *pe)
     //     fm.horizontalAdvance(estimate)), fm.horizontalAdvance(buffer));
     // painter.drawRect(this->width() - 15 - blockWidth, y - fm.height(), blockWidth + 10, fm.height() * 4 + 5);
 
-    QPen pen(m_parent->m_colorText);
+    // Without a pen no text is drawn
+    QPen pen(m_parent->m_infoVisible ? QPen(m_parent->m_colorText) : QPen(Qt::NoPen));
     painter.setPen(pen);
 
     painter.drawText(QPoint(x, y), xbounds);

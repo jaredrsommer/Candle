@@ -141,7 +141,8 @@ doesn't recognise `ALARM:n` lines today, so that parsing is part of the work.
   also affects the classic view, in its own commit.
 - **Fit check:** every move in the program, rapids included, shifted by the active work offset, compared
   with X, Y and Z travel. Moves whose start is unknown (before the first full position) count by their
-  end point only. Machine-coordinate moves (G53, G28, G30) are left out.
+  end point only. The target of G53 is compared directly, as it is in machine coordinates. G28 and G30
+  count up to the place named in the line; only the way from there to the stored position is left out.
 - Result text: "Fits, 22.5 mm spare at X+" (tightest X or Y side) or "Goes 12.5 mm past X+" (worst
   axis). Recalculated when a file loads, the work offset changes, or homing completes.
 - Parts of the toolpath outside X or Y travel are drawn red.

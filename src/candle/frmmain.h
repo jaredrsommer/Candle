@@ -61,6 +61,9 @@
 
 #include "tablehistorymanager/tablehistorymanager.h"
 
+class ShopController;
+class ShopView;
+
 namespace Ui {
 class frmMain;
 class frmProgram;
@@ -120,6 +123,7 @@ class frmMain : public QMainWindow
     friend class ScriptDevice;
     friend class ScriptSender;
     friend class AutomationTools;
+    friend class ShopController;
 
 public:
     explicit frmMain(QWidget *parent = 0);
@@ -246,6 +250,7 @@ private slots:
     void on_mnuViewWindows_aboutToShow();
     void on_mnuViewPanels_aboutToShow();
     void on_dockVisualizer_visibilityChanged(bool visible);
+    void on_actViewShop_triggered();
     void on_sliProgram_valueChanged(int value);
 
     void onConnectionDataReceived(QString data);
@@ -352,6 +357,7 @@ private:
     // Parsers
     GcodeViewParse m_viewParser;
     GcodeViewParse m_probeParser;
+    GcodeViewParse m_noParser;      // empty: what is drawn while a file is opened in the shop view
 
     // State
     SenderState m_senderState;
@@ -465,6 +471,42 @@ private:
     QPalette m_defaultPalette;
     QString m_defaultStyleName;
 
+    // Shop view
+    ShopController *m_shop;
+
+    // Shop view, see shopview/shopswitch.cpp
+    ShopView *m_shopView = nullptr;     // made when it is opened first
+    QWidget *m_visualizerPlaceholder = nullptr;
+    QWidget *m_consolePlaceholder = nullptr;
+    QSize m_classicMinimumSize;
+    QString m_classicVisualizerStyle;
+    struct ButtonSize { QSize size, minimum, maximum, icon; };
+    QMap<QAbstractButton*, ButtonSize> m_classicButtonSizes;
+    QList<QPointer<QDockWidget>> m_hiddenDocks;     // floating, hidden while the shop view is open
+    void setShopView(bool on);
+    bool isShopViewOpen() const;
+    bool visualizerVisible() const;
+    // A file is opened in the shop view. In the classic view these do nothing
+    void beginShopLoad(QProgressDialog &progress);
+    void waitForShopLoad(QProgressDialog &progress, const std::shared_ptr<std::atomic<bool>> &cancel,
+        const std::atomic_int &rowsLoaded);
+    void dropShopLoad();
+    void endShopLoad();
+    void finishShopLoad();
+    void hideFloatingDocks();
+    QByteArray saveLayout();
+    void loadShopView();
+    void saveShopView();
+    void applyShopLook();
+    void restoreClassicLook();
+    void updateColors();
+    int askAboutError(const QString &errors);       // a button of m_senderErrorBox
+    void fitShopPicture(bool anyway = false);       // the job, and the machine if it is known
+    QList<QVector3D> shopPicture();
+    bool m_shopFitted = false;
+    QVector3D m_fittedLow, m_fittedHigh;            // what was fitted last
+    QSize m_fittedSize;
+
     // Futures
     QFuture<void> m_updateParserFuture;
     QFuture<void> m_updateProgramEstimatedTimeFuture;
@@ -566,6 +608,7 @@ private:
     QVector<LineSegment> subdivideSegment(LineSegment &segment);
     void jogStep();
     void jogContinuous();
+    double holdJogDistance(const QVector4D &j);     // mm
     double toMetric(double value);
     double toInches(double value);
     bool compareCoordinates(double x, double y, double z);
@@ -577,6 +620,9 @@ private:
     void completeTransfer();
     QString getLineInitCommands(int row);
     void processSettingsResponse(QString response);
+    void updateMachineBounds();
+    QVector3D m_boundsOffset = Util::nVector();     // work offset in mm, once one was reported
+    void placeMachineBounds();
 
     static bool actionLessThan(const QAction *a1, const QAction *a2);
     static bool actionTextLessThan(const QAction *a1, const QAction *a2);

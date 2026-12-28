@@ -93,12 +93,16 @@ def xyz(values):
 
 class GrblModel:
     def __init__(self, settings, home_sign=(-1, -1, -1), accept_m6=False):
+        self.wco_every = 1          # reports; 10 to 30 in Grbl
         self.settings = {int(k): str(v) for k, v in settings.items()}
+        self._defaults = dict(self.settings)
         self.home_sign = tuple(home_sign)
         self.accept_m6 = accept_m6
         self.mpos = [0.0, 0.0, 0.0]
         self.received = []
         self.discarded = []  # text a reset threw away before it was a line
+        self.marks = []      # [real-time byte, lines received before it]
+        self.reported = None  # the state in the last status report
         self._partial = bytearray()
         self.error_on = None
         self._coords = [[0.0, 0.0, 0.0] for _ in range(6)]
@@ -178,6 +182,18 @@ class GrblModel:
             self._out += [BANNER, MSG_UNLOCK]
         return self._out
 
+    def restart(self):
+        """Lose power and start again; the machine stays where it is."""
+        self._out = []
+        self._alarm = bool(self._setting(22))
+        self._reset()
+        self.mpos = [0.0, 0.0, 0.0]     # Grbl counts from where it woke up
+        self._pos = self.mpos[:]
+        self._out.append(BANNER)
+        if self._alarm:
+            self._out.append(MSG_UNLOCK)
+        return self._out
+
     @property
     def state(self):
         if self._busy == "home":
@@ -216,6 +232,7 @@ class GrblModel:
         self._spindle_mode, self._coolant = 5, set()
         self._feed, self._speed, self._tool = 0.0, 0.0, 0
         self._g92, self._tlo = [0.0, 0.0, 0.0], 0.0
+        self._wco_wait, self._wco_reported = 0, None
         self._prb, self._probed = [0.0, 0.0, 0.0], 0
         self._ov = {"f": 100, "r": 100, "s": 100}
         if self._partial:
@@ -270,6 +287,8 @@ class GrblModel:
     # --- real-time commands -----------------------------------------------
 
     def _realtime(self, b):
+        if b != ord("?"):
+            self.marks.append([b, len(self.received)])
         if b == 0x18:
             self._soft_reset()
         elif self._critical:
@@ -314,12 +333,18 @@ class GrblModel:
             self._out.append(MSG_UNLOCK)
 
     def _report(self):
+        self.reported = self.state
+        # Like Grbl: when it changed, and otherwise in every so many reports
+        self._wco_wait -= 1
+        wco = ""
+        if self._wco_wait <= 0 or self.wco() != self._wco_reported:
+            wco, self._wco_wait, self._wco_reported = f"|WCO:{xyz(self.wco())}", self.wco_every, self.wco()
         accessories = ("S" if self._spindle_mode == 3 else "C") if self.spindle else ""
         accessories += ("F" if 8 in self._coolant else "") + ("M" if 7 in self._coolant else "")
         self._out.append(
             f"<{self.state}|MPos:{xyz(self.mpos)}"
             f"|Bf:{PLANNER_SIZE - len(self._planner)},{RX_BUFFER_SIZE - self._rx_used()}"
-            f"|FS:{self._v * 60:.0f},{self.spindle:.0f}|WCO:{xyz(self.wco())}"
+            f"|FS:{self._v * 60:.0f},{self.spindle:.0f}{wco}"
             f"|Ov:{self._ov['f']},{self._ov['r']},{self._ov['s']}"
             + (f"|A:{accessories}" if accessories else "") + ">")
 
@@ -533,9 +558,20 @@ class GrblModel:
                            for s, p in zip(self.home_sign, self.mpos))
             self._busy, self._timer = "home", 1.0 + distance / (self._setting(25) / 60)
             return BUSY
+        elif line in ("$RST=$", "$RST=*"):      # of the rest only the settings are modelled
+            self.settings = dict(self._defaults)
+            out += ["[MSG:Restoring defaults]", "ok"]
+            self._reset()
+            out.append(BANNER)
+            return SILENT
+        elif command.isdigit() and re.fullmatch(r"\$\d+=\d+(\.\d*)?", line):
+            number, value = line[1:].split("=")
+            if int(number) not in self.settings:
+                return ERR_STATEMENT
+            self.settings[int(number)] = value
         elif command == "H" or not NUMBER.match(line, 2 if command == "N" else 1):
             return ERR_STATEMENT if command in "HS" else ERR_NUMBER
-        else:                                   # setting writes are not modelled
+        else:
             return ERR_STATEMENT
         return 0
 
