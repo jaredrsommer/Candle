@@ -648,7 +648,12 @@ void ShopView::showProgress(const ShopState &state)
     const double done = state.lines > 0 ? double(state.line) / state.lines : 0;
 
     setText(m_percent, QString("%1%").arg(int(done * 100)));
-    m_progress->setValue(int(done * PROGRESSSTEPS));
+    const int step = int(done * PROGRESSSTEPS);
+    if (m_progress->value() != step) {
+        // It paints itself at once, of which only parts reached the screen in a long job
+        m_progress->setValue(step);
+        m_progress->update();
+    }
     setText(m_bigPercent, m_percent->text());
     const int elapsed = QTime(0, 0).secsTo(state.elapsed);
     const bool known = state.remaining >= 0;

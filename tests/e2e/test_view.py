@@ -957,6 +957,37 @@ class BigFile(ViewTest):
     def opened(self, candle):
         candle.wait(lambda: not self.loading(candle), 60, "the file to be open")
 
+    def test_a_relief_has_straight_edges(self):
+        """Fewer lines are drawn than there are, but each row still goes to its end.
+        Not at the work zero, whose mark would lie on it."""
+        with tempfile.NamedTemporaryFile("w", suffix=".nc", delete=False) as f:
+            f.write("G21 G90\nG0 X20 Y20\nG1 Z-1 F500\n")
+            for row in range(900):
+                count = 99 + row // 60 % 3      # or each row would hide what the last one lacks
+                for i in range(count + 1):
+                    at = 200 * (i if row % 2 == 0 else count - i) / count
+                    f.write(f"G1 X{20 + at:.3f} Y{20 + row / 6:.3f} Z{-1 - i % 3 / 10} F1000\n")
+        self.addCleanup(os.remove, f.name)
+        candle = self.view()
+        x = self.xinput(candle)
+        x.resize(1280, 800)
+        self.opening(candle, f.name)
+        self.opened(candle)
+        candle.click("cmdTop")
+        candle.click("cmdFit")
+        time.sleep(2)
+        left, top, width, height = {n["name"]: n["rect"] for n in self.view_nodes(candle)}["glwVisualizer"]
+        ends = []
+        for y in range(top, top + height):
+            path = [i for i, c in enumerate(x.screen_row(left, y, width - 120))
+                    if all(abs((c >> s & 255) - p) < 12 for s, p in zip((16, 8, 0), PATH))]
+            path = [i for i in path if i > path[0] + 5]     # the outline of the table is as gray
+            if len(path) > 200:
+                ends.append(path[-1])   # at the other end is the tool
+        self.assertGreater(len(ends), 100)
+        ends = ends[3:-3]
+        self.assertLessEqual(max(ends) - min(ends), 1, ends)
+
     def test_candle_answers_all_the_time(self):
         """Also after the last line was read, when the toolpath is made of the arcs."""
         candle = self.view()

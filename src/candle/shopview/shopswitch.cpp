@@ -34,9 +34,9 @@ const char *const AXISCOLORS[] = { "#ff8577", "#7fd48b", "#7db8ff" };
 // The 3D view is drawn anew all the time, and with it the whole window
 const int VIEWFPS = 25;
 
-// And the thread that draws it also answers a click on Stop. This is more than the
-// picture can show of any real program
-const int VIEWLINES = 100000;
+// And the thread that draws it also answers a click on Stop. Of a program with more lines, short
+// ones are drawn as one. On two slow processors without a graphics card a frame takes 0.2 s then
+const int VIEWLINES = 40000;
 
 const int BUTTONSIZE = 44;
 const int ICONSIZE = 28;

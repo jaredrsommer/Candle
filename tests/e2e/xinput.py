@@ -53,6 +53,8 @@ class XInput:
         self.x.XOpenDisplay.restype = ctypes.c_void_p
         self.x.XDefaultRootWindow.restype = ctypes.c_ulong
         self.x.XCreateSimpleWindow.restype = ctypes.c_ulong
+        self.x.XGetImage.restype = ctypes.c_void_p
+        self.x.XGetPixel.restype = ctypes.c_ulong
         self.display = ctypes.c_void_p(self.x.XOpenDisplay(candle._display.encode()))
         if not self.display:
             raise RuntimeError(f"cannot open display {candle._display}")
@@ -100,6 +102,15 @@ class XInput:
                 found.append([a.x, a.y, a.width, a.height])
         self.x.XFree(children)
         return found
+
+    def screen_row(self, x, y, width):
+        """What the screen really shows there, as 0xrrggbb. Candle's own picture of itself is
+        painted anew for it."""
+        image = ctypes.c_void_p(self.x.XGetImage(self.display, self.root, x, y, width, 1,
+                                                 ctypes.c_ulong(0xffffffff), 2))    # ZPixmap
+        row = [self.x.XGetPixel(image, i, 0) & 0xffffff for i in range(width)]
+        self.x.XDestroyImage(image)
+        return row
 
     def focus(self):
         """Give the keyboard to Candle's main window."""

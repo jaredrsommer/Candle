@@ -61,6 +61,25 @@ class MessageTest(ViewTest):
 
 
 class Cutting(MessageTest):
+    def test_the_bar_on_the_screen(self):
+        """Filled up to the percentage that is shown, without holes."""
+        lines = [f"G1 X{i % 100} Y{i // 100} F1000" for i in range(10000)]
+        lines[8500:8500] = ["M0"]
+        candle = self.view(job=self.job("G21 G90", "G0 X0 Y0 Z5", "G1 Z-1 F500", *lines), speed=1000)
+        x = self.xinput(candle)
+        x.resize(1280, 800)
+        time.sleep(1)
+        candle.click("shopMain")
+        candle.wait(lambda: candle.shop_state()["panel"] == "Waiting", 40, "the pause")
+        left, y, width, height = {n["name"]: n["rect"] for n in self.view_nodes(candle)}["shopProgress"]
+        done = candle.shop_state()["line"] / candle.shop_state()["lines"]
+        row = lambda: "".join("#" if c == 0xf0b64a else "." for c in x.screen_row(left, y + height // 2, width))
+        try:
+            candle.wait(lambda: row().rstrip(".").count("#") == len(row().rstrip(".")) > 0, 5, "the bar")
+        except AssertionError:
+            self.fail(f"{done:.0%}: {row()}")
+        self.assertAlmostEqual(row().count("#") / width, done, delta=0.02)
+
     def test_layout(self):
         candle = self.view(speed=SLOW)
         self.assertMain(candle, "Start")

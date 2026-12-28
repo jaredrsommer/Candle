@@ -12,6 +12,14 @@ const int OUTSIDETYPE = 4;      // in getSegmentType()
 const float DOTLENGTH = 3;
 const float DOTSIZE = 5;
 
+// Whether the last one goes back along the way from the first to the one before it, seen from
+// above. False if a place is not known
+bool turnsBack(const LineSegment &first, const LineSegment &before, const LineSegment &last)
+{
+    const QVector3D a = before.getEnd() - first.getStart(), b = last.getEnd() - last.getStart();
+    return a.x() * b.x() + a.y() * b.y() < 0;
+}
+
 }
 
 GcodeDrawer::GcodeDrawer() : QObject()
@@ -151,6 +159,9 @@ void GcodeDrawer::makeVectors(GcodeViewParse *viewParser, QVector<VertexData> &l
     double precision = m_simplifyPrecision;
     // Drawn last, or the others would cover the short ones
     QVector<VertexData> outsideLines;
+    // Where the way turns back it is not cut short, or a relief would get ragged edges. Not
+    // if there are so many of these places that the limit would be lost
+    int turns = 0;
 
     // Fewer lines, and with them less precise ones, if there are too many
     if (m_lineLimit && lineSegmentsCount > m_lineLimit)
@@ -163,6 +174,7 @@ void GcodeDrawer::makeVectors(GcodeViewParse *viewParser, QVector<VertexData> &l
         }
         precision = simplify ? qMax(precision, length / m_lineLimit) : length / m_lineLimit;
         simplify = true;
+        turns = m_lineLimit / 2;
     }
 
     for (int i = 0; i < lineSegmentsCount; i++)
@@ -219,6 +231,11 @@ void GcodeDrawer::makeVectors(GcodeViewParse *viewParser, QVector<VertexData> &l
                 length += getSegmentLength(lineSegment);
                 if (length > precision)
                     break;
+
+                if (turns > 0 && turnsBack(*lineSegmentBegin, *lineSegmentEnd, *lineSegment)) {
+                    turns--;
+                    break;
+                }
 
                 // There and back would become nothing at all
                 if (outside && (lineSegment->getEnd() - lineSegmentBegin->getStart()).lengthSquared()
