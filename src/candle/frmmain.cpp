@@ -4778,6 +4778,7 @@ void frmMain::updateParser()
 
     viewParser->reset();
     viewParser->updateFromParser(gp, m_settings->arcPrecision(), m_settings->arcDegreeMode());
+    if (progress.wasCanceled()) viewParser->setIncomplete();
 
     QtConcurrent::run([=] { delete gp; });
 
@@ -6636,8 +6637,10 @@ void frmMain::updateMachineBounds()
     const QMap<int, float> &set = m_settings->deviceSettings();
     const MachineLimits &limits = m_shop->limits();
 
-    if (set.contains(22))
-        m_machineBoundsDrawer->setVisible(set[22] && (!m_shop->isActive() || limits.ready()));
+    if (m_shop->isActive())
+        m_machineBoundsDrawer->setVisible(limits.ready() && !m_programLoading);
+    else if (set.contains(22))
+        m_machineBoundsDrawer->setVisible(set[22]);
 
     if (set.value(130) > 0 && set.value(131) > 0 && set.value(132) > 0) {
         // Once homed the machine has shown on which side of zero its travel lies

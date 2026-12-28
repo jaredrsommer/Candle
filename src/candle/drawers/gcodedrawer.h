@@ -42,6 +42,10 @@ public:
     // About how many lines are drawn at most, 0 for any number
     void setLineLimit(int lines);
 
+    // Segments with isOutside() in red. Takes effect with the next update()
+    bool showOutside() const { return m_showOutside; }
+    void setShowOutside(bool show) { m_showOutside = show; }
+
     // Another thread may do the work of the next update() beforehand with prepare(), as long
     // as nothing is drawn or set here. It counts if usePrepared() follows that update()
     void prepare(GcodeViewParse *viewParser);
@@ -122,12 +126,15 @@ private:
     QVector3D m_end;
 
     int m_lineLimit = 0;
+    bool m_showOutside = false;
+    QVector<int> m_dots;                // segments that m_points stand for
     QVector<VertexData> m_preparedLines;
     QVector3D m_preparedStart;
     QVector3D m_preparedEnd;
     bool m_usePrepared = false;
 
     void makeVectors(GcodeViewParse *viewParser, QVector<VertexData> &lines, QVector3D &start, QVector3D &end);
+    void makeDots();
     bool prepareVectors();
     bool updateVectors();
     bool prepareRaster();

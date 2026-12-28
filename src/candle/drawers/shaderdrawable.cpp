@@ -172,6 +172,9 @@ void ShaderDrawable::draw(QOpenGLShaderProgram *shaderProgram)
     }
 
     if (!m_points.isEmpty()) {
+        // The vertex shader gives the size. Desktop OpenGL asks for this, and OpenGL ES does not know it
+        const GLenum programPointSize = 0x8642;
+        if (!QOpenGLContext::currentContext()->isOpenGLES()) glEnable(programPointSize);
         glDrawArrays(GL_POINTS, m_triangles.count() + m_lines.count(), m_points.count());
     }
 

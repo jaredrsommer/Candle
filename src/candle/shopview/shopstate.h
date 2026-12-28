@@ -37,6 +37,8 @@ struct ShopState
     QTime elapsed, remaining;
     bool sizeKnown = false;     // the controller told the machine's travel
     bool limitsKnown = false;   // homed and the size is known: go to zero and raise Z work
+    QString fit;                // whether the program stays within the travel, or why nobody knows
+    bool fitProblem = false;    // it does not
     bool zeroInReach = false;   // X0 Y0 is where the machine can go
     double jogStep = 1;         // 0 for Hold
     int jogSpeed = 1;           // 0 slow, 1 medium, 2 fast

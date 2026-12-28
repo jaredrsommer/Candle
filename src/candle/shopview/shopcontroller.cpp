@@ -68,6 +68,19 @@ bool mayTravel(const QString &words)
     return !words.startsWith('$') && mayMove(words) && !still.match(words).hasMatch();
 }
 
+// Whether a line, from words(), changes where a program goes or how it is read
+bool changesZero(const QString &words)
+{
+    static const QRegularExpression change("G(10|92|43|49|28\\.1|30\\.1)(?!\\d)|^\\$(RST|N|13=)");
+    return words.contains(change);
+}
+
+bool changesModes(const QString &words)
+{
+    static const QRegularExpression change("G(1[789]|2[01]|9[01]|5[4-9])(?![\\d.])|M0*(2|30)(?!\\d)");
+    return words.contains(change);
+}
+
 // Whether a command is one line that words() leaves nothing out of. Grbl gets the raw text:
 // a line ends in a comment too, and a real-time character counts anywhere. What Latin-1
 // does not have is sent as "?"
@@ -105,24 +118,25 @@ bool startsSpindle(const QString &words)
 }
 
 // The last good one stays if a number cannot be read: as 0 it would be another place
-void ShopController::readVector(const QString &line, const QString &name, QVector3D &value) const
+bool ShopController::readVector(const QString &line, const QString &name, QVector3D &value) const
 {
     const int start = line.indexOf(name);
-    if (start < 0) return;
+    if (start < 0) return false;
 
     // With an end after the third number: a line that was cut off may end in the middle of it
     static const QRegularExpression separator("[,|>]");
     const QStringList parts = line.mid(start + name.length(), 60).split(separator);
-    if (parts.count() < 4) return;
+    if (parts.count() < 4) return false;
 
     QVector3D read;
     for (int i = 0; i < 3; i++) {
         bool ok;
         const double number = parts.at(i).toDouble(&ok);
-        if (!ok || !qIsFinite(number)) return;
+        if (!ok || !qIsFinite(number)) return false;
         read[i] = m_main->toMetric(number);
     }
     value = read;
+    return true;
 }
 
 ShopController::ShopController(frmMain *mainWindow) :
@@ -464,6 +478,7 @@ void ShopController::programLoading()
         m_request = NoRequest;
         m_jogWaiting = false;
         m_goTo = NotGoing;
+        m_main->updateMachineBounds();      // hidden meanwhile
     }
     notify();
 }
@@ -497,6 +512,7 @@ void ShopController::programLoaded()
 {
     // The stop was about the program before, unless it is still going on
     if (screen() != ShopState::Stopping) m_stopped = false;
+    if (m_active) m_main->updateMachineBounds();
     notify();
 }
 
@@ -624,7 +640,7 @@ void ShopController::statusLine(const QString &line)
     m_systemAnswered = false;
     // frmMain reads these only after this
     readVector(line, "MPos:", m_position);
-    readVector(line, "WCO:", m_workOffset);
+    if (readVector(line, "WCO:", m_workOffset)) m_offsetKnown = true;
     // A speed of 0 does not say that it is off
     if (line.contains(spindle) && m_spindle == SpindleOff) m_spindle = SpindleOn;
 
@@ -673,6 +689,8 @@ void ShopController::answerLine(bool ok)
 
     const QString command = words(m_main->m_commands.first().command);
 
+    if (ok && changesZero(command)) m_offsetKnown = false;
+
     if (command.startsWith('$')) {
         if (command == "$#" && m_clock.elapsed() - m_readyTime >= SETTINGSTIME) m_settled = true;
         if (!ok) return;
@@ -718,6 +736,7 @@ void ShopController::answerLine(bool ok)
     // Read from the answered lines: the $G of once a second comes too late
     const QString system = systemOf(command);
     if (!system.isEmpty()) {
+        if (m_coordinateSystem != system) m_offsetKnown = false;
         m_coordinateSystem = system;
         m_systemAnswered = true;
         // Restored, or somebody chose another one meanwhile
@@ -730,7 +749,26 @@ void ShopController::answerLine(bool ok)
             m_temporaryZero = match.captured(1).isEmpty() || match.captured(1) == ".3";
         }
     }
-    if (command.contains('M') && command.contains(programEnd)) m_coordinateSystem = "G54";
+    if (command.contains("G43") || command.contains("G49")) m_toolOffset = command.contains("G43");
+    readModes(command);
+    if (command.contains('M') && command.contains(programEnd)) {
+        if (m_coordinateSystem != "G54") m_offsetKnown = false;
+        m_coordinateSystem = "G54";
+        m_wrongModes &= FitNotes::Metric;
+    }
+}
+
+// From an answered line or the answer to $G
+void ShopController::readModes(const QString &words)
+{
+    static const QRegularExpression mode("G(17|18|19|20|21|90|91)(?![\\d.])");
+
+    QRegularExpressionMatchIterator matches = mode.globalMatch(words);
+    while (matches.hasNext()) {
+        const int code = matches.next().captured(1).toInt();
+        const int bit = code < 20 ? FitNotes::PlaneXY : code < 90 ? FitNotes::Metric : FitNotes::Absolute;
+        if (code == 17 || code == 21 || code == 90) m_wrongModes &= ~bit; else m_wrongModes |= bit;
+    }
 }
 
 void ShopController::infoLine(const QString &line)
@@ -742,13 +780,19 @@ void ShopController::infoLine(const QString &line)
 
     if (line.startsWith("[GC:")) {
         const QRegularExpressionMatch match = system.match(line);
-        if (match.hasMatch() && m_main->m_resetCompleted) m_coordinateSystem = match.captured(0);
+        if (match.hasMatch() && m_main->m_resetCompleted) {
+            if (m_coordinateSystem != match.captured(0)) m_offsetKnown = false;
+            m_coordinateSystem = match.captured(0);
+            readModes(line);
+        }
         if (line.contains(spindleOn)) m_spindle = SpindleOn;
         else if (line.contains(spindleOff) && !m_rawLines) m_spindle = SpindleOff;
     } else if (line.startsWith("[G92:")) {
         m_temporaryZero = false;
         foreach (const QString &value, offset.match(line).captured(1).split(','))
             if (value.toDouble() != 0) m_temporaryZero = true;
+    } else if (line.startsWith("[TLO:")) {
+        m_toolOffset = line.mid(5).remove(']').toDouble() != 0;
     }
 }
 
@@ -1143,6 +1187,9 @@ void ShopController::forgetOffsets(bool restore)
     m_restoreSent = false;
     m_coordinateSystem = "G54";
     m_temporaryZero = false;
+    m_offsetKnown = false;
+    m_wrongModes = 0;
+    m_toolOffset = false;
     m_deviceState = frmMain::DeviceUnknown;
     m_justReset = false;
     m_moveAnswered = false;
@@ -1203,7 +1250,117 @@ void ShopController::onSenderStateChanged(int state)
 
 void ShopController::notify()
 {
+    updateFit();
     if (m_active) emit changed(state());
+}
+
+// ---------------------------------------------------------------------------
+// Whether the program fits
+// ---------------------------------------------------------------------------
+
+ShopController::FitBasis ShopController::fitBasis() const
+{
+    frmSettings *settings = m_main->m_settings;
+    FitBasis basis;
+    basis.program = m_main->m_viewParser.revision();
+    basis.offset = m_workOffset;
+    basis.low = m_limits.min();
+    basis.high = m_limits.max();
+    basis.system = m_coordinateSystem;
+    if (settings->useStartCommands()) basis.commands = settings->startCommands();
+    if (settings->toolChangeUseCommands()) basis.commands += "\nM6\n" + settings->toolChangeCommands();
+    // What the program sets by itself does not count
+    const FitNotes &notes = m_main->m_viewParser.notes();
+    basis.wrongModes = notes.assumptions() & m_wrongModes;
+    basis.toolOffset = notes.cancelsToolOffset() && m_toolOffset;
+    return basis;
+}
+
+// Not while a thread writes it, nor a heightmap's probe program
+bool ShopController::isProgramReadable() const
+{
+    return hasProgram() && !m_main->m_updateParserFuture.isRunning()
+        && m_main->m_currentDrawer == m_main->m_codeDrawer;
+}
+
+// Whether m_fit is about what would happen now
+bool ShopController::isFitKnown() const
+{
+    if (!m_active || !m_limits.ready() || isHoming() || !isProgramReadable()) return false;
+
+    // A job that runs was checked, and nothing it may change unnoticed is left then
+    if (m_main->m_senderState == frmMain::SenderStopped || m_main->m_senderState == frmMain::SenderChangingTool) {
+        if (!m_offsetKnown || m_directionsWanted || !m_restoreSystem.isEmpty()) return false;
+
+        const auto changes = [](const QString &command) {
+            const QString line = words(command);
+            return changesZero(line) || changesModes(line);
+        };
+        foreach (const CommandAttributes &ca, m_main->m_commands) if (changes(ca.command)) return false;
+        foreach (const CommandQueue &cq, m_main->m_queue) if (changes(cq.command)) return false;
+    }
+    return m_fitBasis == fitBasis();
+}
+
+// What the program or Candle's own commands do that says nothing about where it goes
+QString ShopController::whyNotChecked() const
+{
+    const FitNotes &notes = m_main->m_viewParser.notes();
+    frmSettings *settings = m_main->m_settings;
+    const auto inFile = [=](const QString &word) { return tr("Fit not checked: %1 in the file").arg(word); };
+    const auto isHarmless = [=](const QString &commands) {
+        foreach (const QString &line, commands.split('\n'))
+            if (!FitNotes::isHarmless(line, m_coordinateSystem)) return false;
+        return true;
+    };
+
+    if (!m_main->m_viewParser.isComplete()) return tr("Fit not checked");
+    if (!notes.unclear().isEmpty()) return inFile(notes.unclear());
+    for (int i = 0; i < 6; i++) {
+        const QString system = QString("G%1").arg(54 + i);
+        if (notes.systems() & 1 << i && system != m_coordinateSystem) return inFile(system);
+    }
+    if (m_fitBasis.toolOffset) return inFile("G49");
+
+    const int wrong = m_fitBasis.wrongModes;
+    if (wrong) return tr("Fit not checked: no %1 in the file").arg(wrong & FitNotes::Metric ? "G21"
+        : wrong & FitNotes::Absolute ? "G90" : "G17");
+
+    if (settings->useStartCommands() && !isHarmless(settings->startCommands()))
+        return tr("Fit not checked: start commands");
+    if (notes.changesTool() && settings->toolChangeUseCommands() && !isHarmless(settings->toolChangeCommands()))
+        return tr("Fit not checked: tool change commands");
+    return QString();
+}
+
+void ShopController::updateFit()
+{
+    GcodeDrawer *drawer = m_main->m_codeDrawer;
+    bool redraw = false;
+
+    if (!isFitKnown() && m_active && isProgramReadable()
+            && (m_deviceState == frmMain::DeviceIdle || m_deviceState == frmMain::DeviceJog)) {
+        // Then only m_fitBasis can be old
+        const FitBasis before = m_fitBasis;
+        m_fitBasis = fitBasis();
+        if (isFitKnown() && (m_main->m_senderState == frmMain::SenderStopped
+                || m_main->m_senderState == frmMain::SenderChangingTool)) {
+            m_notChecked = whyNotChecked();
+            m_fit = m_notChecked.isEmpty() ? checkFit(*m_main->m_viewParser.getLineSegments(),
+                m_main->m_viewParser.arcExtremes(), m_workOffset, m_limits) : FitResult();
+            redraw = m_fit.outside;
+        } else {
+            m_fitBasis = before;
+        }
+    }
+
+    const bool show = isFitKnown() && m_fit.outside;
+    if (show != drawer->showOutside()) {
+        drawer->setShowOutside(show);
+        redraw = true;
+    }
+    // A thread that rebuilds the toolpath updates it by itself
+    if (redraw && !m_main->m_updateParserFuture.isRunning()) drawer->update();
 }
 
 // ---------------------------------------------------------------------------
@@ -1507,6 +1664,12 @@ ShopState ShopController::state() const
     s.sizeKnown = m_limits.sizeKnown();
     s.limitsKnown = m_limits.ready();
     s.zeroInReach = isZeroInReach();
+    if (!isLoading() && !m_limits.ready() && !isHoming()) {
+        s.fit = fitText(FitResult(), m_limits);
+    } else if (isFitKnown()) {
+        s.fit = m_notChecked.isEmpty() ? fitText(m_fit, m_limits) : m_notChecked;
+        s.fitProblem = m_fit.checked && !m_fit.fits;
+    }
     s.jogStep = m_step;
     s.jogSpeed = m_jogSpeed;
     s.alarm = m_alarm;

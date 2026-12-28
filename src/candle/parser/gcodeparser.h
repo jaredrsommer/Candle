@@ -12,6 +12,7 @@
 #include <cmath>
 #include "pointsegment.h"
 #include "../utils/arena.h"
+#include "fitnotes.h"
 #include "gcodepreprocessorutils.h"
 #include "../utils/util.h"
 
@@ -46,6 +47,7 @@ public:
     double getTraverseSpeed() const;
     void setTraverseSpeed(double traverseSpeed);
     int getCommandNumber() const;
+    const FitNotes &notes() const { return m_notes; }
 
 private:
 
@@ -72,6 +74,7 @@ private:
     double m_lastSpeed;
     double m_traverseSpeed;
     double m_lastSpindleSpeed;
+    FitNotes m_notes;
     QVector3D m_lastSplinePQ;  // Last P,Q from previous G5 for auto-matching
 
     // The gcode.

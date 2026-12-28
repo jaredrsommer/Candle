@@ -75,6 +75,14 @@ public:
     bool isInverseTimeFeed() const;
     void setIsInverseTimeFeed(bool isInverseTimeFeed);
 
+    // Beyond the travel of X or Y. Set by checkFit()
+    bool isOutside() const { return m_flags.isOutside; }
+    void setIsOutside(bool outside) { m_flags.isOutside = outside; }
+
+    // FitNotes::Axis bits: where these axes end is not known in work coordinates
+    int unknownAxes() const { return m_flags.unknownAxes; }
+    void setUnknownAxes(int axes) { m_flags.unknownAxes = axes; }
+
     int vertexIndex() const;
     void setVertexIndex(int vertexIndex);
 
@@ -105,6 +113,8 @@ private:
         uint16_t isSpline : 1;
         uint16_t isZMovement : 1;
         uint16_t isInverseTimeFeed : 1;
+        uint16_t isOutside : 1;
+        uint16_t unknownAxes : 3;
     };
 
     Flags m_flags;

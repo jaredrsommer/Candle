@@ -3,7 +3,12 @@
 #ifndef MACHINELIMITS_H
 #define MACHINELIMITS_H
 
+#include <QString>
+#include <QVector>
 #include <QVector3D>
+
+class LineSegment;
+struct ArcExtreme;
 
 // Where the machine can go, in machine coordinates and millimetres. Grbl tells
 // how long each axis is, but not on which side of zero: builds differ, so that
@@ -37,5 +42,24 @@ private:
     bool m_below[3] = { true, true, true };     // travel is -travel to 0
     bool m_homed = false;
 };
+
+struct FitResult
+{
+    bool checked = false;       // there is something that can be compared, and the limits are known
+    bool fits = false;
+    bool outside = false;       // some segments are set to be outside
+    int axis = -1;              // the tightest side: of X and Y if it fits, else the worst of all.
+    int side = 0;               // -1 or 1. No axis if it fits and only Z ever moves
+    double amount = 0;          // mm: spare or overrun
+};
+
+// Whether a program stays within the travel with work zero at workOffset (machine, mm).
+// Counts every move, rapids too, but only what is known in work coordinates (see FitNotes).
+// Sets isOutside() of the segments that leave X or Y, and clears it for the others
+FitResult checkFit(QVector<LineSegment> &segments, const QVector<ArcExtreme> &arcExtremes,
+    const QVector3D &workOffset, const MachineLimits &limits);
+
+// "Fits, 22.5 mm spare at X+". Nothing if there was nothing to check
+QString fitText(const FitResult &result, const MachineLimits &limits);
 
 #endif // MACHINELIMITS_H

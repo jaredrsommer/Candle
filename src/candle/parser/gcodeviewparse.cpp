@@ -84,6 +84,11 @@ void GcodeViewParse::reset()
 
     currentLine = 0;
 
+    m_notes = FitNotes();
+    m_arcExtremes.clear();
+    m_complete = true;
+    m_revision++;
+
     m_viewLowerBounds = Util::nVector();
     m_viewUpperBounds = Util::nVector();
     
@@ -137,6 +142,48 @@ bool GcodeViewParse::axisRotationUsed(GcodeViewParse::RotationAxis axis)
     return false;
 }
 
+// The straight pieces an arc is drawn with stay inside of it
+void GcodeViewParse::addArcExtremes(PointSegment *arc, const QVector3D &start, int firstSegment)
+{
+    const int count = m_lineSegments->count() - firstSegment;
+
+    // From the first to the second axis is counterclockwise
+    const int a = arc->plane() == PointSegment::XY ? 0 : arc->plane() == PointSegment::ZX ? 2 : 1;
+    const int b = (a + 1) % 3;
+    const QVector3D &center = *arc->center(), &end = *arc->point();
+    const double startA = start[a] - center[a], startB = start[b] - center[b];
+    const double radius = hypot(startA, startB);
+    const double from = atan2(startB, startA);
+    double sweep = atan2(end[b] - center[b], end[a] - center[a]) - from;
+    if (arc->isClockwise()) sweep = -sweep;
+    if (qIsNaN(sweep) || qIsNaN(radius)) return;
+
+    const int unknown = arc->unknownAxes();
+    if (count == 0) {
+        for (int axis : { a, b })
+            if (!(unknown & 1 << axis)) m_arcExtremes.append({ -1, axis, end[axis] });
+    }
+
+    // Nothing is a full circle, and so may be what is left of it by rounding
+    const double full = 2 * M_PI;
+    while (sweep < 1e-4) sweep += full;
+    while (sweep >= full + 1e-4) sweep -= full;
+    if (arc->getArcTurns() > 1) sweep = full;
+
+    for (int quarter = 0; quarter < 4; quarter++) {
+        double angle = quarter * M_PI / 2 - from;
+        if (arc->isClockwise()) angle = -angle;
+        while (angle < 0) angle += full;
+        while (angle >= full) angle -= full;
+        if (angle > sweep) continue;
+
+        const int axis = quarter % 2 ? b : a;
+        if (unknown & 1 << axis) continue;
+        m_arcExtremes.append({ count ? firstSegment + qMin(count - 1, int(angle / sweep * count)) : -1, axis,
+            float(center[axis] + (quarter < 2 ? radius : -radius)) });
+    }
+}
+
 void GcodeViewParse::updateFromParser(GcodeParser *gp, double arcPrecision, bool arcDegreeMode, std::function<bool()> isCancelled)
 {
     QList<PointSegment*> *psl = gp->getPointSegmentList();
@@ -153,6 +200,10 @@ void GcodeViewParse::updateFromParser(GcodeParser *gp, double arcPrecision, bool
     QMatrix4x4 endRotation;
     int index = 0;
     int lineIndex = 0;
+
+    m_notes = gp->notes();
+    m_arcExtremes.clear();
+    m_revision++;
 
     // CSR line index: segments of command line N occupy [starts[N], starts[N + 1])
     int indexedLine = -1;
@@ -188,6 +239,7 @@ void GcodeViewParse::updateFromParser(GcodeParser *gp, double arcPrecision, bool
                     double rotation = (Util::nAssign(startAxes->x()) - Util::nAssign(endAxes->x()));
                     double segmentRotation = rotation / segments;
 
+                    const int firstSegment = m_lineSegments->count();
                     QVector3D startPoint = *start;
                     foreach (QVector3D nextPoint, points) {
                         if (nextPoint == startPoint) continue;
@@ -209,6 +261,7 @@ void GcodeViewParse::updateFromParser(GcodeParser *gp, double arcPrecision, bool
                         ls.setSpeed(ps->getSpeed());
                         ls.setSpindleSpeed(ps->getSpindleSpeed());
                         ls.setDwell(ps->getDwell());
+                        ls.setUnknownAxes(ps->unknownAxes());
                         ls.setModelStart(startPoint);
                         ls.setModelEnd(nextPoint);
                         ls.setAxesStart(*startAxes);
@@ -223,7 +276,10 @@ void GcodeViewParse::updateFromParser(GcodeParser *gp, double arcPrecision, bool
                         startPoint = nextPoint;
                         startRotation = endRotation;
                     }
+                    addArcExtremes(ps, *start, firstSegment);
                     lineIndex++;
+                } else {
+                    addArcExtremes(ps, *start, m_lineSegments->count());
                 }
             // Expand spline for graphics
             } else if (ps->isSpline()) {
@@ -257,6 +313,7 @@ void GcodeViewParse::updateFromParser(GcodeParser *gp, double arcPrecision, bool
                         ls.setSpeed(ps->getSpeed());
                         ls.setSpindleSpeed(ps->getSpindleSpeed());
                         ls.setDwell(ps->getDwell());
+                        ls.setUnknownAxes(ps->unknownAxes());
                         ls.setModelStart(startPoint);
                         ls.setModelEnd(nextPoint);
                         ls.setAxesStart(*startAxes);
@@ -303,6 +360,7 @@ void GcodeViewParse::updateFromParser(GcodeParser *gp, double arcPrecision, bool
                     ls.setSpeed(ps->getSpeed());
                     ls.setSpindleSpeed(ps->getSpindleSpeed());
                     ls.setDwell(ps->getDwell());
+                    ls.setUnknownAxes(ps->unknownAxes());
                     ls.setModelStart(startPoint);
                     ls.setModelEnd(nextPoint);
                     ls.setAxesStart(*startAxes);
@@ -327,6 +385,7 @@ void GcodeViewParse::updateFromParser(GcodeParser *gp, double arcPrecision, bool
         startAxes = endAxes;
 
         if (isCancelled && isCancelled()) {
+            m_complete = false;
             finishStarts();
             return;
         }
@@ -344,6 +403,8 @@ void GcodeViewParse::setLineSegments(QVector<LineSegment> *segments)
 {
     delete m_lineSegments;
     m_lineSegments = segments;
+    m_arcExtremes.clear();
+    m_revision++;
 
     // Rebuild CSR starts from segment line numbers (non-decreasing)
     m_lineSegmentStarts->clear();

@@ -154,7 +154,7 @@ private:
     void changeOverride(SliderBox *box, int percent);
     void sendJog(const QString &words, const QVector3D &direction, double feed);
     void findDirections();
-    void readVector(const QString &line, const QString &name, QVector3D &value) const;
+    bool readVector(const QString &line, const QString &name, QVector3D &value) const;
 
     void forgetPosition();
     void forgetOffsets(bool restore);
@@ -168,6 +168,29 @@ private:
     bool isReadyToMove() const;
     bool isPlaceKnown() const;
     bool isZeroKnown() const;
+
+    // Whether the program fits. What was found counts only for what it was found with
+    struct FitBasis
+    {
+        int program = -1;
+        QVector3D offset, low, high;
+        QString system, commands;
+        int wrongModes = 0;
+        bool toolOffset = false;
+
+        bool operator==(const FitBasis &other) const
+        {
+            return program == other.program && offset == other.offset && low == other.low && high == other.high
+                && system == other.system && commands == other.commands && wrongModes == other.wrongModes
+                && toolOffset == other.toolOffset;
+        }
+    };
+    FitBasis fitBasis() const;
+    bool isProgramReadable() const;
+    bool isFitKnown() const;
+    QString whyNotChecked() const;
+    void updateFit();
+    void readModes(const QString &words);
     bool isFree() const { return isReadyToMove() && !m_jogEnding && isJogOver() && isPlaceKnown(); }
     bool isStale(int share = 1) const;
     bool hasProgram() const;
@@ -210,6 +233,13 @@ private:
     bool m_directionsWanted = false;            // homed: the next report tells them
     QVector3D m_position;                       // machine, by the last report
     QVector3D m_workOffset;
+    bool m_offsetKnown = false;                 // m_workOffset was reported since the last change
+    int m_wrongModes = 0;                       // FitNotes::Assumption bits that are not so
+    bool m_toolOffset = false;                  // G43.1
+
+    FitResult m_fit;
+    FitBasis m_fitBasis;
+    QString m_notChecked;                       // instead of m_fit: why
 
     // Last status report, and what was answered since
     int m_deviceState = -1;

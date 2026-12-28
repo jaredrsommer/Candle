@@ -1,6 +1,17 @@
 // This file is a part of "Candle" application.
 
+#include <QCoreApplication>
+#include <cmath>
+
+#include "../parser/gcodeviewparse.h"
 #include "machinelimits.h"
+
+namespace {
+
+const double TOLERANCE = 0.005;     // mm
+const double ROUNDING = 0.01;       // tenths of a mm
+
+}
 
 void MachineLimits::setTravel(const QVector3D &mm)
 {
@@ -47,4 +58,86 @@ double MachineLimits::jogDistance(const QVector3D &direction, const QVector3D &m
     for (int i = 0; i < 3; i++)
         if (direction[i] != 0) wanted = jogDistance(i, direction[i] > 0 ? 1 : -1, machinePos[i], wanted);
     return wanted;
+}
+
+FitResult checkFit(QVector<LineSegment> &segments, const QVector<ArcExtreme> &arcExtremes,
+    const QVector3D &workOffset, const MachineLimits &limits)
+{
+    FitResult result;
+    if (!limits.ready()) return result;
+
+    const QVector3D low = limits.min(), high = limits.max();
+    double least[3], most[3];
+    bool moves[3] = { false, false, false };
+
+    // Returns whether that is past the end of X or Y
+    const auto add = [&](int axis, float value) {
+        const double place = double(value) + workOffset[axis];
+        least[axis] = moves[axis] ? qMin(least[axis], place) : place;
+        most[axis] = moves[axis] ? qMax(most[axis], place) : place;
+        moves[axis] = true;
+        return axis < 2 && (place < low[axis] - TOLERANCE || place > high[axis] + TOLERANCE);
+    };
+
+    // Each segment starts where the last one ended
+    bool startOutside[2] = { false, false };
+    for (LineSegment &segment : segments) {
+        const QVector3D &end = segment.modelEnd();
+        const int unknown = segment.unknownAxes();
+        bool outside = false;
+        for (int axis = 0; axis < 3; axis++) {
+            const bool known = !(unknown & 1 << axis) && !qIsNaN(end[axis]);
+            const bool endOutside = known && add(axis, end[axis]);
+            if (axis == 2) continue;
+            outside = outside || endOutside || (known && startOutside[axis]);
+            startOutside[axis] = endOutside;
+        }
+        segment.setIsOutside(outside);
+        result.outside = result.outside || outside;
+    }
+    for (const ArcExtreme &extreme : arcExtremes) {
+        if (!add(extreme.axis, extreme.value) || extreme.segment < 0) continue;
+        segments[extreme.segment].setIsOutside(true);
+        result.outside = true;
+    }
+
+    double overrun = TOLERANCE, spare = qInf();
+    result.fits = true;
+    for (int axis = 0; axis < 3; axis++) {
+        if (!moves[axis]) continue;
+        result.checked = true;
+        for (int side : { 1, -1 }) {
+            const double room = side > 0 ? high[axis] - most[axis] : least[axis] - low[axis];
+            if (-room > overrun) {
+                overrun = -room;
+                result.fits = false;
+            } else if (!result.fits || axis == 2 || room >= spare) {
+                continue;
+            } else {
+                spare = room;
+            }
+            result.axis = axis;
+            result.side = side;
+            result.amount = result.fits ? qMax(0.0, room) : -room;
+        }
+    }
+    if (!result.checked) result.fits = false;
+    return result;
+}
+
+QString fitText(const FitResult &result, const MachineLimits &limits)
+{
+    const auto tr = [](const char *text) { return QCoreApplication::translate("ShopView", text); };
+
+    if (!limits.isHomed()) return tr("Home to see limits");
+    if (!limits.sizeKnown()) return tr("Machine size unknown");
+    if (!result.checked) return QString();
+    if (result.axis < 0) return tr("Fits");
+
+    // Never rounded to the good side, but for what the numbers themselves are rounded by
+    const double tenths = result.amount * 10;
+    const double amount = (result.fits ? floor(tenths + ROUNDING) : ceil(tenths - ROUNDING)) / 10;
+    const QString side = QString("XYZ").at(result.axis) + (result.side > 0 ? QString("+") : QString(QChar(0x2212)));
+    return (result.fits ? tr("Fits, %1 mm spare at %2") : tr("Goes %1 mm past %2"))
+        .arg(QString::number(amount), side);
 }

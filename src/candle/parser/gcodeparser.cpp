@@ -102,6 +102,7 @@ void GcodeParser::reset(const QVector3D &initialPoint, const QVector3D &initialA
     m_currentPoint = initialPoint;
     m_currentAxes = initialAxes;
     m_currentPlane = PointSegment::XY;
+    m_notes = FitNotes();
     this->m_points.append(m_arena.create<PointSegment>(&this->m_currentPoint, &this->m_currentAxes, -1));
 }
 
@@ -242,6 +243,8 @@ PointSegment *GcodeParser::processCommand(const QStringList &args)
     QList<float> gCodes;
     PointSegment *ps = NULL;
 
+    m_notes.addLine(args);
+
     // Handle F code
     double speed = GcodePreprocessorUtils::parseCoord(args, 'F');
     if (!qIsNaN(speed)) this->m_lastSpeed = this->m_isMetric ? speed : speed * 25.4;
@@ -291,6 +294,7 @@ PointSegment *GcodeParser::addLinearPointSegment(const QVector3D &nextPoint,
     ps->setIsInverseTimeFeed(m_isInverseTimeFeed);
     ps->setSpeed(fastTraverse ? this->m_traverseSpeed : this->m_lastSpeed);
     ps->setSpindleSpeed(this->m_lastSpindleSpeed);
+    ps->setUnknownAxes(m_notes.unknownAxes());
     this->m_points.append(ps);
 
     // Save off the endpoint.
@@ -344,6 +348,7 @@ PointSegment *GcodeParser::addArcPointSegment(const QVector3D &nextPoint,
     ps->setSpindleSpeed(this->m_lastSpindleSpeed);
     ps->setPlane(m_currentPlane);
     if (!qIsNaN(pValue)) ps->setArcTurns((int)pValue);
+    ps->setUnknownAxes(m_notes.unknownAxes());
     this->m_points.append(ps);
 
     // Save off the endpoint.
@@ -422,6 +427,7 @@ PointSegment *GcodeParser::addSplinePointSegment(const QVector3D &nextPoint,
     ps->setSpindleSpeed(this->m_lastSpindleSpeed);
     ps->setPlane(m_currentPlane);
 
+    ps->setUnknownAxes(m_notes.unknownAxes());
     this->m_points.append(ps);
     this->m_currentPoint = nextPoint;
 

@@ -64,6 +64,9 @@ def pixels(path):
         above = line
     return rows
 
+# What small.nc does while its zero is still where the machine's own is, at the top of Z
+NO_ZERO = "Goes 5 mm past Z+"
+
 
 class ViewTest(JogTest):
     def view(self, **options):
@@ -139,7 +142,8 @@ class MainButton(ViewTest):
         self.assertFalse(candle.visible("shopUnlock"))
         self.assertEnabled(candle, "shopStop", True)
         candle.sim({"speed": 50})
-        self.assertMain(candle, "Start", state="Ready")
+        self.assertMain(candle, "Start anyway", state="Ready")
+        self.assertEqual(candle.text("shopFit"), NO_ZERO)
         candle.set_offset(*G54)
         candle.sim({"speed": SLOW})
         self.assertMain(candle, "Start")
@@ -270,8 +274,9 @@ class Moving(ViewTest):
         self.assertMain(candle, "Home", False, "Homing")
         self.assertEnabled(candle, self.MOVES, False)
         candle.sim({"speed": 50})
-        self.assertMain(candle, "Start", state="Ready")
+        self.assertMain(candle, "Start anyway", state="Ready")
         candle.prepare()
+        self.assertMain(candle, "Start")
         self.assertEnabled(candle, self.MOVES, True)
         candle.sim({"speed": SLOW})
         candle.click("shopMain")
@@ -583,7 +588,7 @@ class State(ViewTest):
         candle = self.view(prepare=False)
         self.assertEqual(candle.text("shopFit"), "Home to see limits")
         candle.prepare()
-        candle.wait(lambda: candle.text("shopFit") == "", what="the text to go")
+        candle.wait(lambda: candle.text("shopFit").startswith("Fits, "), what="the result")
         candle = self.view(sim_args=("--set", "131=0"))
         candle.wait(lambda: candle.text("shopFit") == "Machine size unknown", what="the text")
 
@@ -611,7 +616,8 @@ class Switching(ViewTest):
         x = self.xinput(candle)
         self.assertMain(candle, "Home", state="Locked")
         x.click("shopMain")
-        self.assertMain(candle, "Start", state="Ready", timeout=30)
+        self.assertMain(candle, "Start anyway", state="Ready", timeout=30)
+        self.assertEqual(candle.text("shopFit"), NO_ZERO)
         candle._declared.append("$H")
         for name, way in ("shopJogXPlus", 1), ("shopJogYPlus", 1), ("shopJogZMinus", -1):
             x.click("shopStep10")

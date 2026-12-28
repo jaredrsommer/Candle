@@ -367,6 +367,8 @@ QJsonObject AutomationTools::shopStateObject() const
     state["unlocked"] = s.unlocked;
     state["sizeKnown"] = s.sizeKnown;
     state["limitsKnown"] = s.limitsKnown;
+    state["fit"] = s.fit;
+    state["fitProblem"] = s.fitProblem;
     state["zeroInReach"] = s.zeroInReach;
     state["stale"] = s.stale;
     state["loading"] = s.loading;

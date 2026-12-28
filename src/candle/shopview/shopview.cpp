@@ -232,7 +232,7 @@ QWidget *ShopView::createHeader()
     row->addWidget(m_stateText);
     row->addWidget(m_file);
     row->addWidget(m_system);
-    row->addWidget(m_fit);
+    row->addWidget(m_fit, 0, Qt::AlignVCenter);
     row->addStretch(1);
     row->addWidget(m_consoleButton);
     row->addWidget(m_classic);
@@ -452,7 +452,8 @@ void ShopView::setState(const ShopState &state)
 
     setText(m_file, state.file.isEmpty() ? tr("No file open") : state.file);
     setText(m_system, state.coordinateSystem == "G54" ? QString() : state.coordinateSystem);
-    setText(m_fit, !state.homed ? tr("Home to see limits") : !state.sizeKnown ? tr("Machine size unknown") : QString());
+    setText(m_fit, state.fit);
+    mark(m_fit, "fault", state.fitProblem);
 
     // Positions that are not known to be true any more are dimmed
     const bool old = state.stale || state.screen == ShopState::Disconnected;
@@ -515,8 +516,9 @@ void ShopView::showMain(const ShopState &state)
         text = state.screen == ShopState::Ready ? tr("Ready")
             : state.screen == ShopState::Jogging ? tr("Moving")
             : state.screen == ShopState::Stopping ? tr("Stopping") : tr("Stopped");
-        main = tr("Start");
-        m_action = StartAction;
+        // It only warns: who starts it may know better
+        main = state.fitProblem ? tr("Start anyway") : tr("Start");
+        m_action = state.fitProblem ? StartAnywayAction : StartAction;
         enabled = state.mayStart;
         break;
     case ShopState::Cutting:
@@ -541,6 +543,7 @@ void ShopView::showMain(const ShopState &state)
 
     setText(m_stateText, text);
     setText(m_main, main);
+    mark(m_main, "anyway", m_action == StartAnywayAction);
     m_main->setEnabled(enabled);
     mark(m_stateText, "fault", state.screen == ShopState::Alarm || state.stale);
 
@@ -581,7 +584,8 @@ void ShopView::onMainClicked()
 
     switch (m_action) {
     case HomeAction: m_controller->home(); break;
-    case StartAction: m_controller->start(); break;
+    case StartAction:
+    case StartAnywayAction: m_controller->start(); break;
     case PauseAction: m_controller->pause(); break;
     case ResumeAction: m_controller->resume(); break;
     case NoAction: break;

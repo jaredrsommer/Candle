@@ -1,5 +1,5 @@
 # Unit tests: each one compiles only the sources it needs, not the whole program
-find_package(Qt5 COMPONENTS Core Gui Widgets Test REQUIRED)
+find_package(Qt5 COMPONENTS Concurrent Core Gui Widgets Test REQUIRED)
 
 function(candle_unit_test name)
     add_executable(${name} unit/${name}.cpp ${ARGN})
@@ -8,13 +8,17 @@ function(candle_unit_test name)
     add_test(NAME ${name} COMMAND ${name})
 endfunction()
 
+file(GLOB PARSER_SOURCES ${CMAKE_SOURCE_DIR}/src/candle/parser/*.cpp)
+
 candle_unit_test(tst_portable ${CMAKE_SOURCE_DIR}/src/candle/utils/portable.cpp)
 candle_unit_test(tst_holdsequence
     ${CMAKE_SOURCE_DIR}/src/candle/shopview/holdsequence.cpp
     ${CMAKE_SOURCE_DIR}/src/candle/shopview/alarmtext.cpp)
 candle_unit_test(tst_machinelimits
-    ${CMAKE_SOURCE_DIR}/src/candle/shopview/machinelimits.cpp)
-target_link_libraries(tst_machinelimits PRIVATE Qt5::Gui)
+    ${CMAKE_SOURCE_DIR}/src/candle/shopview/machinelimits.cpp
+    ${CMAKE_SOURCE_DIR}/src/candle/logging/loggingcategories.cpp
+    ${PARSER_SOURCES})
+target_link_libraries(tst_machinelimits PRIVATE Qt5::Widgets Qt5::Concurrent)
 
 candle_unit_test(tst_framepacer)
 
