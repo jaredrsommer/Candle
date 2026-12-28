@@ -866,8 +866,15 @@ class Scripts(ShopTest):
                 candle.wait(lambda: candle.state()["sender"] == "Transferring", what="the start")
                 if commands.startswith("M3"):
                     candle.wait(lambda: "M3 S700" in candle.received(), what="the command")
-                count = len(candle.received())
-                self.assertCutOff(candle, wait=5)
+                since = len(self.marks(candle))
+                candle.shop("stop")
+                self.screen(candle, "Stopped")
+                # The file may start before the script ends, when Candle's own $G
+                # is answered. So count from the stop itself
+                count = self.marks(candle)[since][1]
+                time.sleep(5)
+                self.assertNothingSentAfterStop(candle, count, also=("$$",))
+                self.assertMachineOff(candle)
                 # nor does a line wait in the queue for the next answer
                 candle.tool("gcode_send", command="G4 P0.01")
                 self.assertNothingSentAfterStop(candle, count, also=("$$", "G4 P0.01"))
@@ -887,8 +894,13 @@ class Offsets(ShopTest):
         """The coordinate system from before is active again, in the controller too."""
         state = candle.wait(lambda: (lambda s: s["screen"] in ("Ready", "Stopped") and s)(
             candle.shop_state()), timeout, "the machine to be ready")
-        candle.wait(lambda: f" {system} " in candle.state()["parserStatus"], 5, system)
-        self.assertIn(f" {system} ", candle.tool("grbl_query", command="$G"))
+
+        def active():
+            try:
+                return f" {system} " in candle.tool("grbl_query", command="$G")
+            except ToolError:       # the reset is not answered yet
+                return False
+        candle.wait(active, 5, system)
         self.assertEqual(candle.shop_state()["coordinateSystem"], system)
         return state
 
@@ -906,7 +918,9 @@ class Offsets(ShopTest):
 
     def test_abort_in_the_error_message(self):
         candle = self.error_box()
+        resets = self.bytes(candle).count(RESET)
         candle.dismiss("Abort")
+        candle.wait(lambda: self.bytes(candle).count(RESET) > resets, what="the reset")
         # Candle hears nothing while the box is open, so it may want homing
         candle.wait(lambda: candle.shop_state()["screen"] in ("Ready", "Locked"), what="an answer")
         candle.shop("unlock")
@@ -927,7 +941,9 @@ class Offsets(ShopTest):
 
     def test_reset_from_elsewhere(self):
         candle = self.in_g55()
+        resets = self.bytes(candle).count(RESET)
         candle.click("cmdReset")
+        candle.wait(lambda: self.bytes(candle).count(RESET) > resets, what="the reset")
         self.assertEqual(self.back(candle)["notice"], G92_NOTICE)
 
     def test_the_emergency_button(self):
