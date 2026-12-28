@@ -814,8 +814,8 @@ class FloatingDocks(ViewTest):
             self.assertEqual(self.windows(candle), {})
             self.assertEqual(len(x.windows()), 1)
         x = self.xinput(candle)
+        candle.load("small.nc")     # first: opening a file ends a wish to home that still waits
         candle.shop("home")
-        candle.load("small.nc")
         self.assertStopWorks(candle, x)
         self.classic(candle)
         self.assertEqual((self.windows(candle), x.windows()), before)
