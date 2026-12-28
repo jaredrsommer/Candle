@@ -2653,7 +2653,7 @@ void frmMain::onConnectionDataReceived(QString data)
                 }
 
                 // Switch to pause mode
-                if ((m_senderState == SenderPausing) && m_commands.isEmpty()) {
+                if ((m_senderState == SenderPausing) && m_commands.isEmpty() && !m_shop->isAskingAboutError()) {
                     setSenderState(SenderPaused);
                     updateControlsState();
                 }

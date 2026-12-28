@@ -401,6 +401,30 @@ class ToolChange(MessageTest):
         self.assertEqual(candle.program_lines(also=(re.compile(r"\$J=.*"),)),
                          file_lines(job_path("toolchange.nc")))
 
+    def test_a_late_answer_does_not_hide_it(self):
+        """Candle's own $G, answered while it asks about the refused M6."""
+        for pause in True, False:
+            with self.subTest(pause=pause):
+                candle = self.view(job=self.job("G21 G90", "M6 T2", "G1 X5 F600"), settings={"toolChangePause": pause})
+                self.assertMain(candle, "Start")
+                # It is sent every second, and Grbl reads it only before the hold
+                candle.sim({"lag": 1.5})
+                candle.click("shopMain")
+                self.panel(candle, "Error")
+                self.assertEnabled(candle, "shopPanelSkip", True)
+                time.sleep(2)
+                lines = candle.received()               # with one sent after the M6
+                self.assertIn("$G", lines[lines.index("M6 T2"):])
+                self.assertEqual(candle.shop_state()["panel"], "Error")
+                candle.sim({"lag": 0})
+                candle.click("shopPanelSkip")
+                if pause:
+                    self.panel(candle, "ToolChange")
+                    self.assertEnabled(candle, "shopMain", True)
+                    candle.click("shopMain")
+                self.finished(candle)
+                self.assertPos(self.wpos(candle)[:1], (5,))
+
     def test_without_a_pause(self):
         for options in {}, self.ACCEPT:
             with self.subTest(options):

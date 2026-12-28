@@ -86,6 +86,11 @@ void ShopController::skipError()
     notify();
 }
 
+bool ShopController::isAskingAboutError() const
+{
+    return m_active && m_questions.current() == ShopQuestions::Error;
+}
+
 // "~" is sent now. The last report said "Hold", which is over then
 void ShopController::released()
 {

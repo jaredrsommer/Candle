@@ -53,6 +53,8 @@ public:
     bool takesCommand(const QString &command);  // a line that is about to be sent
     bool holdsSending() const { return m_hold.holdsSending(); }
     bool stopping() const { return m_hold.phase() == HoldSequence::Stopping; }
+    // The refused line is not done with before that. If it is an M6, the tool change follows
+    bool isAskingAboutError() const;
     bool waitsForIdle() const;                  // the last line does not end the job yet
     bool isAtRest() const;                      // but this "Idle" report does
     // Counts what ends everything under way: a stop, an alarm, a reset. Code that
