@@ -146,8 +146,10 @@ class MainButton(ViewTest):
         candle.click("shopMain")
         self.assertMain(candle, "Pause", state="Cutting")
         self.cutting(candle)
+        candle.sim({"speed": 0.05})     # time to look while it brakes
         candle.click("shopMain")
         self.assertMain(candle, "Resume", False, "Pausing")
+        candle.sim({"speed": SLOW})
         self.assertMain(candle, "Resume", True, "Paused")
         self.assertEnabled(candle, "shopStop", True)
         candle.click("shopMain")
@@ -422,6 +424,12 @@ class Keys(ViewTest):
     def test_no_key_works_the_machine(self):
         candle = self.ready_view()
         x = self.xinput(candle)
+
+        def spindle_speed_sent():
+            lines = candle.received()
+            return any(re.fullmatch(r"S\d+", l) for l in lines[len(lines) - lines[::-1].index("$H"):])
+        # Candle itself sends it once, up to a second or two after homing
+        candle.wait(spindle_speed_sent, what="the spindle speed")
         count = len(candle.received())
         for name in "shopJogXPlus", "shopZeroX", "shopGoXY", "shopMain":
             self.focus(candle, x, name)
