@@ -35,6 +35,15 @@ private slots:
         QVERIFY(p.isDue(7040));
     }
 
+    void theRestHasALimit()
+    {
+        FramePacer p;
+        p.begin(0);
+        p.end(9000);
+        QVERIFY(!p.isDue(13999));
+        QVERIFY(p.isDue(14000));
+    }
+
     void aPictureThatOnlyMovedToTheScreenIsNoFrame()
     {
         FramePacer p;
