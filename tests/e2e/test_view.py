@@ -961,6 +961,22 @@ class BigFile(ViewTest):
         self.assertLess(max(delays[:-1]), 0.5, delays)
         self.assertLess(delays[-1], 2, delays)
 
+    def test_nothing_is_said_about_the_fit_meanwhile(self):
+        candle = self.ready_view(job="outside.nc")
+        candle.wait(lambda: candle.text("shopFit") == "Goes 120 mm past X+", what="the fit of the old file")
+        self.assertTrue(candle.state()["outline"]["visible"])
+        self.opening(candle, self.arcs(100000))
+        seen = []
+        while True:
+            now = candle.text("shopFit"), candle.shop_state()["fitProblem"], candle.state()["outline"]["visible"]
+            if not self.loading(candle):    # so it was loading when that was asked
+                break
+            seen.append(now)
+        self.assertGreater(len(seen), 5)
+        self.assertEqual(set(seen), {("", False, False)})
+        candle.wait(lambda: candle.text("shopFit").startswith("Fits, "), what="the fit of the new file")
+        self.assertTrue(candle.state()["outline"]["visible"])
+
     def test_stop_works_when_all_lines_are_read(self):
         candle = self.ready_view()
         x = self.xinput(candle)
