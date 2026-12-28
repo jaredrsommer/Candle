@@ -6,6 +6,7 @@
 #include <QDockWidget>
 #include <QLayout>
 #include <QSettings>
+#include <QTimer>
 
 #include "../frmmain.h"
 #include "../ui_frmmain.h"
@@ -143,9 +144,19 @@ QByteArray frmMain::saveLayout()
     return state;
 }
 
+// Called at the end of the constructor
 void frmMain::loadShopView()
 {
-    if (QSettings().value("General/shopView", Portable::active()).toBool()) setShopView(true);
+    if (!QSettings().value("General/shopView", Portable::active()).toBool()) return;
+
+    // The view borrows widgets of the classic one. Those get their sizes from the style
+    // sheet and the layout only when the window is shown, and that comes later. Nothing
+    // is painted until then
+    setUpdatesEnabled(false);
+    QTimer::singleShot(0, this, [=] {
+        setShopView(true);
+        setUpdatesEnabled(true);
+    });
 }
 
 void frmMain::saveShopView()

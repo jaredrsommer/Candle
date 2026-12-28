@@ -666,13 +666,41 @@ class Switching(ViewTest):
         self.assertEqual(candle.program_lines(), classic)
         self.assertEqual(classic, file_lines(job_path("small.nc")))
 
+    def seen(self, candle):
+        """What there is to see: place and state by name."""
+        return {name: (node["rect"], node.get("enabled", True))
+                for name, node in self.nodes(candle).items()
+                if name and not name.startswith("qt_") and node.get("visible", True)}
+
+    def assertSame(self, candle, before, after):
+        """Soon: the layout follows."""
+        def differs():
+            now = after()
+            return {n: (before.get(n), now.get(n)) for n in set(before) | set(now)
+                    if before.get(n) != now.get(n)}
+        deadline = time.monotonic() + 3
+        while differs() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertEqual(differs(), {})
+
+    def test_started_in_the_shop_view(self):
+        # the first time, without a saved layout, and with the one saved at the end
+        classic = self.candle(active=False)
+        shop = self.view()
+        for start in "first", "second":
+            with self.subTest(start):
+                self.switch(shop, False)
+                self.assertSame(shop, self.seen(classic), lambda: self.seen(shop))
+                self.switch(shop, True)
+                classic.restart()
+                shop.restart()
+                self.assertTrue(shop.shop_state()["active"])
+                classic.prepare()
+                shop.prepare()
+
     def test_the_classic_view_is_as_before(self):
         candle = self.candle(active=False)
-
-        def seen():
-            return {name: (node["rect"], node.get("enabled", True))
-                    for name, node in self.nodes(candle).items()
-                    if name and not name.startswith("qt_") and node.get("visible", True)}
+        seen = lambda: self.seen(candle)
         before, color = seen(), self.background(candle)[0]
         self.assertEqual(color, WHITE)
         for _ in range(3):
