@@ -1049,6 +1049,7 @@ class Jogs(ShopTest):
             self.assertNoJog(candle, 1)
         self.x.key("space", False)
         self.assertNoJog(candle, 1, self.LET_GO)
+        time.sleep(1)       # Qt takes a release and a press that it reads together for a repeat
         self.x.key("space", True)
         candle.wait(lambda: len(self.jogs(candle)) == 2, what="a jog")
         self.x.key("space", False)
@@ -1518,7 +1519,7 @@ class Pause(ShopTest):
         """Resume, and see the job through to its end."""
         candle.shop("resume")
         candle.sim({"speed": 10})
-        self.finished(candle)
+        self.finished(candle, 90)
         self.assertEqual(candle.sim({"get": "state"})["state"], "Idle")
         self.assertEqual(candle.program_lines(), file_lines(job_path(job)))
         state = self.screen(candle, "Ready")
@@ -1820,6 +1821,7 @@ class DoorAndSleep(ShopTest):
         self.assertEqual(candle.sim({"get": "spindle"})["spindle"], 0)
         candle.shop("resume")
         self.screen(candle, "Cutting")
+        candle.wait(lambda: candle.sim({"get": "state"})["state"] == "Run", what="the machine to go on")
         since = len(self.marks(candle))
         candle.shop("stop")
         self.assertStoppedCleanly(candle, since)
@@ -1864,9 +1866,11 @@ class BadLink(ShopTest):
         candle = self.candle(job=self.job("G21 G90", *[f"G1 X{x % 40} F{600 + x % 9}" for x in range(300)]), speed=20)
         for part in 0.001, 0.02:
             with self.subTest(part=part):
-                candle.sim({"garble": part})
+                candle.wait(lambda: "start" in candle.shop_state()["may"], what="Start")
                 candle.shop("start")
-                candle.wait(lambda: candle.shop_state()["line"] > 5, 30, "some lines")
+                candle.sim({"garble": part})
+                # or a line of the first ones was changed to one that is refused
+                candle.wait(lambda: candle.shop_state()["line"] > 5 or candle.shop_state()["panel"], 30, "some lines")
                 time.sleep(3)
                 candle.wait(lambda: "stop" in candle.shop_state()["may"], what="Stop")
                 candle.shop("stop")

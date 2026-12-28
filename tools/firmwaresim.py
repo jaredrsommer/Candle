@@ -188,6 +188,12 @@ class Machine:
                 self.send(out)
 
     def control(self, request):
+        if len(request) > 1 and "card" not in request:      # several at once
+            for item in request.items():
+                reply = self.control(dict([item]))
+                if "error" in reply:
+                    break
+            return reply
         with self.lock:
             self.advance()
             if "alarm" in request:

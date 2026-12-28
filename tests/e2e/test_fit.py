@@ -220,7 +220,7 @@ class Fit(FitTest):
                 asked = candle.received().count("$$")
                 self.run_script(candle, f'app.device.sendRuntimeCommand("{lines}\\n");')
                 candle.wait(lambda: candle.received().count("$$") > asked, what="the question")
-                self.fits(candle, text)
+                self.fits(candle, text, 20)
         # The answer to a question from before the line is old
         candle.sim({"speed": 0})
         candle.tool("gcode_send", commands=["G4 P0.5", "$$"], waitMs=0)

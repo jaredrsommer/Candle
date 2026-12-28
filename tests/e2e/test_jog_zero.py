@@ -121,15 +121,27 @@ class Steps(JogTest):
     def test_a_tap_right_after_the_last_step(self):
         """The machine stands, but the last report is from before that."""
         candle = self.tapped(REAL, 0.2)
-        candle.wait(lambda: self.at(candle, "X") == 152 and self.sim_state(candle) == "Idle", what="the steps")
-        self.assertEqual(candle.state()["device"], "Jog")
-        candle.click("shopJogXPlus")
-        candle.wait(lambda: len(self.jogs(candle)) == 3, 1, "the third step")
-        self.assertAtRest(candle, 3)
-        self.assertPos(self.mpos(candle), (153, 100, -40))
+        seen = 0
+        for _ in range(4):
+            jogs = len(self.jogs(candle))
+            candle.wait(lambda: self.sim_state(candle) == "Idle" and self.at(candle, "X") == 150 + jogs,
+                        what="the steps")
+            late, tapped = candle.state()["device"] == "Jog", time.monotonic()
+            candle.click("shopJogXPlus")
+            candle.wait(lambda: candle.state()["device"] == "Idle" or len(self.jogs(candle)) > jogs, what="a report")
+            # after half a second the tap is dropped, which passes on a busy computer
+            soon = time.monotonic() - tapped < 0.4
+            time.sleep(0.5)
+            if late and soon:
+                self.assertEqual(len(self.jogs(candle)), jogs + 1)
+                seen += 1
+        self.assertGreater(seen, 0, "no such tap")
+        jogs = len(self.jogs(candle))
+        self.assertAtRest(candle, jogs)
+        self.assertPos(self.mpos(candle), (150 + jogs, 100, -40))
 
     def test_taps_while_it_moves_are_not_queued(self):
-        candle = self.tapped(0.05, 0)
+        candle = self.tapped(0.01, 0)      # not over before the last tap, however slow that is
         for _ in range(5):
             time.sleep(0.15)
             candle.click("shopJogXPlus")

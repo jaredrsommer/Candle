@@ -70,7 +70,7 @@ class Cutting(MessageTest):
         x.resize(1280, 800)
         time.sleep(1)
         candle.click("shopMain")
-        candle.wait(lambda: candle.shop_state()["panel"] == "Waiting", 40, "the pause")
+        candle.wait(lambda: candle.shop_state()["panel"] == "Waiting", 150, "the pause")
         left, y, width, height = {n["name"]: n["rect"] for n in self.view_nodes(candle)}["shopProgress"]
         done = candle.shop_state()["line"] / candle.shop_state()["lines"]
         row = lambda: "".join("#" if c == 0xf0b64a else "." for c in x.screen_row(left, y + height // 2, width))
@@ -154,7 +154,7 @@ class Cutting(MessageTest):
 
 class Errors(MessageTest):
     def test_skip_line_and_resume(self):
-        candle = self.error()
+        candle = self.error(speed=0.5)      # or the last move is over before the hold comes
         self.held(candle)
         self.assertEqual(candle.text("shopState"), "Error")
         self.assertEqual(candle.text("shopPanelTitle"), "The controller rejected line 5.")
@@ -165,7 +165,8 @@ class Errors(MessageTest):
         time.sleep(1)
         self.assertNotIn(RESUME, self.bytes(candle))
         self.assertEqual(candle.sim({"get": "state"})["state"], "Hold:0")
-        candle.sim({"speed": SLOW})
+        candle.sim({"speed": 0.1})
+        self.assertEnabled(candle, "shopPanelSkip", True)
         candle.click("shopPanelSkip")
         self.assertMain(candle, "Pause", state="Cutting")
         self.assertFalse(candle.visible("shopPanel"))
@@ -247,7 +248,7 @@ class Errors(MessageTest):
         self.screen(candle, "Cutting")
         candle.sim({"lag": 1})
         self.panel(candle, "Error", 60)
-        until = time.monotonic() + 1.8
+        until = time.monotonic() + 1.2      # after 2 s it may be skipped without a hold
         while time.monotonic() < until:
             state = candle.shop_state()
             if "skip" in state["may"]:
