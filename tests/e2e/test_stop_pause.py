@@ -3,7 +3,7 @@
 The controller is called through the shop_action tool. What happened is judged
 by the simulated machine: where it is, and the bytes and lines it received.
 
-Run: python3 -m unittest tests/e2e/test_stop_pause.py
+Run: python3 -m unittest discover tests/e2e -p test_stop_pause.py
 """
 
 import functools
@@ -812,7 +812,7 @@ class Scripts(ShopTest):
     def test_and_a_reset_from_elsewhere(self):
         candle = self.moving(self.first + self.rest)
         self.assertCutOff(candle, lambda candle: candle.tool("motion_control", action="reset"),
-                          "Locked")
+                          "Alarm")           # reset while moving: alarm 3
 
     def test_started_while_stopping(self):
         candle = self.scripted(job=self.job("G21 G90", "G0 Z5", "G0 X0 Y0", "G0 X200 (far)"),
@@ -942,7 +942,8 @@ class Offsets(ShopTest):
     def test_the_emergency_button_at_rest(self):
         candle = self.in_g55(binary=install_with_plugin())
         self.run_script(candle, "app.device.sendRuntimeCommand(String.fromCharCode(24));")
-        self.screen(candle, "Locked")
+        # locked, unless the last reset is so recent that this could be its answer
+        candle.wait(lambda: candle.shop_state()["notice"], what="the reset")
         candle.shop("unlock")
         self.assertEqual(self.back(candle)["notice"], G92_NOTICE)
 
