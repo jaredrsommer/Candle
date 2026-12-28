@@ -75,7 +75,8 @@ class JogTest(ShopTest):
         candle.sim({"disconnect": True})
         candle.wait(lambda: candle.shop_state()["screen"] == "Disconnected", what="the loss")
         candle.wait(lambda: self.bytes(candle).count(RESET) > resets, 15, "the reset")
-        self.screen(candle, "Locked")
+        # an alarm if the jog still braked when the reset came
+        candle.wait(lambda: candle.shop_state()["screen"] in ("Locked", "Alarm"), what="an answer")
 
     def unlock(self, candle):
         candle.shop("unlock")
@@ -171,7 +172,7 @@ class Steps(JogTest):
         candle.wait(lambda: abs(self.at(candle, "X") + 299) < 1e-6, what="1 mm before the end")
 
     def test_rapid_clicking_does_not_pile_up(self):
-        candle = self.ready(step=10)
+        candle = self.ready(step=10, jog_speed=SLOWLY)      # 6 s for each
         for _ in range(12):
             self.push(candle, x=1)
             self.let_go(candle)
@@ -846,9 +847,12 @@ class Ignored(JogTest):
         candle = self.candle(speed=REAL)
         candle.shop("start")
         self.cutting(candle)
+        candle.sim({"lag": 1})                  # makes it last some seconds
         candle.shop("stop")
         self.assertEqual(candle.shop_state()["screen"], "Stopping")
         count = self.everything(candle)
+        self.assertEqual(candle.shop_state()["screen"], "Stopping")
+        candle.sim({"lag": 0})
         self.screen(candle, "Stopped")
         self.assertNothing(candle, count)
 
@@ -858,7 +862,8 @@ class Ignored(JogTest):
         candle.sim({"lag": 0.4})
         candle.click("cmdReset")
         candle.wait(lambda: candle.state()["device"] == "Idle", what="a report")
-        self.assertNothing(candle, self.everything(candle))
+        self.push(candle, x=1)      # one action only: there is but a second
+        self.assertAtRest(candle, 0, 0.3)
 
     def test_while_not_active(self):
         candle = self.ready()
