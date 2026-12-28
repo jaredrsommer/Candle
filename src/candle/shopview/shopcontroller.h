@@ -152,7 +152,6 @@ private:
     bool m_ownReset = false;
     bool m_held = false;
     bool m_settled = true;
-    int m_bannersDue = 0;
     qint64 m_resetTime;
     qint64 m_readyTime;
     Request m_request = NoRequest;

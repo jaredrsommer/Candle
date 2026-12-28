@@ -434,6 +434,21 @@ class Stop(ShopTest):
                 candle.sim({"lag": 0})
                 self.assertMachineOff(candle)
 
+    def test_jog_before_a_report_after_the_spindle_was_switched_on(self):
+        candle = self.candle(speed=SLOW, settings={"queryStateTime": 1500})
+        for _ in range(5):
+            time.sleep(1.6)
+            candle.tool("gcode_send", commands=["M3 S500", "$J=G91X100F1000"], waitMs=100)
+            since = len(self.marks(candle))
+            told = "FS:0,0" not in candle.state()["statusLine"]
+            candle.shop("stop")
+            self.screen(candle, "Stopped", 20)
+            self.assertEqual(self.bytes(candle)[since:][:1], [JOG_CANCEL])
+            self.assertMachineOff(candle)
+            if not told:
+                return
+        self.fail("there was always a report in between")
+
     def test_jog_with_a_spindle_that_reports_no_speed(self):
         candle = self.candle(speed=SLOW)
         candle.tool("gcode_send", command="M3 S0")      # on, at a speed of 0
@@ -717,14 +732,13 @@ class Scripts(ShopTest):
         candle = self.moving("""
             handler = function(command, index, response) {
                 if (command.indexOf("G4") < 0) return;
-                for (var i = 0; i < 3; i++) button.text = command + i;
+                for (var i = 0; i < 200000; i++) if (i % 100000 == 0) button.text = command + i;
             };
             app.device.responseReceived.connect(handler);""" + self.first + self.rest)
         self.assertCutOff(candle)
         candle.tool("gcode_send", command="G4 P0.01")
-        tree = candle.wait(lambda: re.search("G4 P0.01.", candle.tool(
-            "ui_tree", filter="cmdTestScript")), 5, "the handler")
-        self.assertEqual(tree.group(), "G4 P0.012")
+        candle.wait(lambda: "G4 P0.01100000" in candle.tool("ui_tree", filter="cmdTestScript"),
+                    5, "the handler to end its loop")
         self.assertScriptsWork(candle)
 
     def test_that_catches_every_exception(self):
@@ -735,8 +749,8 @@ class Scripts(ShopTest):
         self.assertScriptsWork(candle)
 
     def test_that_loops_forever(self):
-        candle = self.moving(self.first + "while (true) { try {" + self.rest
-                             + "app.device.waitResponses(); } catch (e) {} }")
+        candle = self.moving("while (true) { try {" + self.first + "} catch (e) {}"
+                             + "try {" + self.rest + "} catch (e) {} }")
         self.assertCutOff(candle)
         self.assertScriptsWork(candle)
 
@@ -804,16 +818,45 @@ class Scripts(ShopTest):
         self.assertNotIn(RESUME, self.bytes(candle))
         self.assertScriptsWork(candle)
 
+    def test_started_before_the_reset_is_answered(self):
+        candle = self.scripted()
+        candle.sim({"lag": 1})
+        resets = self.bytes(candle).count(RESET)
+        candle.shop("stop")
+        candle.wait(lambda: self.bytes(candle).count(RESET) > resets, what="the reset")
+        count = len(candle.received())
+        self.run_script(candle, """
+            script.importExtension("qt.core");
+            var end = new Date().getTime() + 4000;
+            while (new Date().getTime() < end) QCoreApplication.processEvents();
+            """ + self.rest)
+        time.sleep(0.5)
+        self.assertNotEqual(candle.shop_state()["screen"], "Stopped")
+        candle.sim({"lag": 0})
+        self.screen(candle, "Stopped")
+        time.sleep(3)
+        self.assertNothingSentAfterStop(candle, count, also=("$$",))
+        self.assertScriptsWork(candle)
+
     def test_a_script_inside_a_command(self):
         # it holds up the lines after it, and the start of the file
         wait = ("{script.importExtension('qt.core'); var end = new Date().getTime() + 5000;"
-                "while (new Date().getTime() < end) QCoreApplication.processEvents(); 'G0 X50'}")
-        candle = self.scripted(settings={"useStartCommands": True,
-                                       "startCommands": f"M3 S700\n{wait}\nG0 X51"})
-        candle.shop("start")
-        candle.wait(lambda: "M3 S700" in candle.received(), what="the first command")
-        self.assertCutOff(candle, wait=5)
-        self.assertEqual(candle.state()["sender"], "Stopped")
+                "while (new Date().getTime() < end) QCoreApplication.processEvents(); '%s'}")
+        for commands in (f"M3 S700\n{wait % 'G0 X50'}\nG0 X51",     # from the queue
+                         f"{wait % 'G0 X50'}\nG0 X51", wait % ""):  # at once
+            with self.subTest(commands):
+                candle = self.candle(settings={"useStartCommands": True,
+                                               "startCommands": commands})
+                candle.click("cmdFileSend")     # shop_action would wait for the script
+                candle.wait(lambda: candle.state()["sender"] == "Transferring", what="the start")
+                if commands.startswith("M3"):
+                    candle.wait(lambda: "M3 S700" in candle.received(), what="the command")
+                count = len(candle.received())
+                self.assertCutOff(candle, wait=5)
+                # nor does a line wait in the queue for the next answer
+                candle.tool("gcode_send", command="G4 P0.01")
+                self.assertNothingSentAfterStop(candle, count, also=("$$", "G4 P0.01"))
+                self.assertEqual(candle.state()["sender"], "Stopped")
 
     def test_nothing_changes_in_the_classic_view(self):
         candle = self.scripted(speed=SLOW)

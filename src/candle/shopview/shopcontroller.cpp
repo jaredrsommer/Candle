@@ -221,7 +221,6 @@ void ShopController::resetSent()
 
     if (m_active) cutOff();
     forgetOffsets(m_active || m_ownReset);
-    m_bannersDue++;
     m_hold.clear();
     m_held = false;
     m_settled = false;
@@ -236,7 +235,6 @@ void ShopController::connectionChanged()
     m_stopped = false;
     m_alarm = 0;
     m_alarmNeedsReset = false;
-    m_bannersDue = 0;
 
     // Opening the port resets most controllers, so after a lost connection the
     // coordinate system has to be restored as after a reset
@@ -488,9 +486,7 @@ void ShopController::bannerLine()
     const qint64 now = m_clock.elapsed();
 
     // Two resets may be answered by one or by two banners
-    const bool asked = m_main->m_reseting
-        || (m_bannersDue > 0 && now - m_resetTime < RESETTIME);
-    if (m_bannersDue > 0) m_bannersDue--;
+    const bool asked = m_main->m_reseting || now - m_resetTime < RESETTIME;
 
     // What was sent since the last banner is gone, asked or not
     if (m_active) cutOff();
