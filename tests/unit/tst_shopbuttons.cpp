@@ -32,6 +32,8 @@ private slots:
         QCOMPARE(m_ended->count(), 1);
     }
 
+    // Passes without the button's own EnabledChange code, too: Qt itself lets go of a button
+    // that is disabled while it is pressed. This checks what the view relies on, not that code
     void disablingEndsIt()
     {
         QTest::mousePress(m_button, Qt::LeftButton);
