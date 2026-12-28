@@ -85,6 +85,9 @@ void ShopController::setActive(bool active)
     if (m_active == active) return;
 
     m_active = active;
+    // First: ending a job would switch keyboard control on again, and it be refused
+    // before switchJogging() has seen that it was on
+    switchJogging();
     if (active) {
         // The classic view goes on waiting for answers after an alarm
         if (m_alarm && !m_main->m_reseting) endJob();
@@ -95,7 +98,6 @@ void ShopController::setActive(bool active)
     } else {
         m_request = NoRequest;
     }
-    switchJogging();
 
     notify();
 }

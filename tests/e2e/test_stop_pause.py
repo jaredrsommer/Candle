@@ -879,6 +879,32 @@ class Jogs(ShopTest):
                 self.assertNoJog(candle, 1)
                 self.assertNewJobRuns(candle, also=self.jogs(candle))
 
+    def test_opened_after_an_alarm_during_a_jog(self):
+        # the first with a jog line that the controller never answers
+        for unread in (True, False):
+            with self.subTest(unread=unread):
+                candle = self.jogging(self.CONTINUOUS)
+                if unread:
+                    candle.tool("gcode_send", command="G4 P4", waitMs=0)
+                    self.push(candle, "cmdXPlus")
+                    candle.wait(lambda: self.jogs(candle), what="the jog line")
+                else:
+                    self.hold(candle)
+                candle.sim({"alarm": 1})
+                candle.wait(lambda: candle.shop_state()["alarm"] == 1, what="the alarm")
+                jogs = len(self.jogs(candle))
+                candle.shop("activate")
+                self.screen(candle, "Alarm")
+                candle.shop("unlock")
+                self.screen(candle, "Ready")
+                time.sleep(0.5)
+                cancels = self.bytes(candle).count(JOG_CANCEL)
+                self.assertNoJog(candle, jogs, 1)
+                self.assertEqual(self.bytes(candle).count(JOG_CANCEL), cancels)     # it is over
+                candle.shop("deactivate")
+                self.let_go("cmdXPlus")
+                self.assertFreshPressJogs(candle, jogs)
+
     # --- keyboard control
 
     def test_keyboard_control_stays_off(self):
@@ -954,6 +980,22 @@ class Jogs(ShopTest):
                 candle.shop("activate")
                 then(candle)
                 self.assertEqual(self.saved_keyboard_control(candle), saved)
+
+    def test_the_choice_is_kept_after_an_alarm_during_a_job(self):
+        # opening the view ends the job, and then Candle would switch it on again
+        for before in (True, False):
+            with self.subTest(before=before):
+                candle = self.jogging(self.CONTINUOUS, keys=before)
+                candle.click("cmdFileSend")
+                candle.wait(lambda: candle.sim({"get": "state"})["state"] == "Run", what="the job")
+                candle.sim({"alarm": 1})
+                candle.wait(lambda: candle.shop_state()["alarm"] == 1, what="the alarm")
+                self.assertNotEqual(candle.state()["sender"], "Stopped")
+                candle.shop("activate")
+                self.screen(candle, "Alarm")
+                self.assertEqual(candle.state()["sender"], "Stopped")
+                self.assertFalse(self.ticked(candle))
+                self.assertEqual(self.saved_keyboard_control(candle), before)
 
     def test_the_space_bar_held_on_a_jog_button(self):
         candle = self.jogging(self.CONTINUOUS)
