@@ -81,7 +81,10 @@ public slots:
     //
     // Only the signs of the direction count. A step goes on after jogEnd(), a jog with
     // step 0 (Hold) ends with it. A press that comes while an earlier jog is still
-    // ending waits for that, as long as it lasts
+    // ending waits for that, as long as it lasts.
+    //
+    // With no press held or waiting jogEnd() leaves a running goToXY0() and raiseZ()
+    // alone. A new jogStart(), a stop, an alarm and deactivation end a goToXY0()
     void jogStart(QVector3D direction);
     void jogEnd();
     void setStep(double mm);                    // 0 = Hold; counts from the next press
@@ -105,6 +108,7 @@ private slots:
 
 private:
     enum Request { NoRequest, HomeRequest, UnlockRequest };
+    enum GoTo { NotGoing, Raising, Crossing };
     enum Spindle { SpindleOff, SpindleOn, SpindleUnknown };
 
     void statusLine(const QString &line);
@@ -144,6 +148,7 @@ private:
     bool isConnected() const;
     bool isHoming() const;
     bool isJogPending() const;
+    bool isJogUnderWay() const;
     bool isMovePending() const;
     bool isJogOver() const;
     bool isReadyToMove() const;
@@ -220,7 +225,7 @@ private:
     bool m_holding = false;                     // a Hold jog was sent and not let go
     int m_jogs = 0;                             // sent since the machine was at rest
     QVector3D m_jogTarget;                      // where these end
-    bool m_goingToZero = false;                 // Z is on its way up
+    GoTo m_goTo = NotGoing;                     // first Z goes up, then X and Y to 0
     double m_safeHeight = 0;
     bool m_jogLost = false;                     // was under way when the connection was lost
 

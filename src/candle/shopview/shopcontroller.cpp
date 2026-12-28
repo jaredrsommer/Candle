@@ -33,6 +33,7 @@ const double ZSPEED = 400;
 const double RAISE = 10;            // mm
 const double SAFEHEIGHT = 5;        // mm above work zero
 const double SMALLEST = 0.001;      // mm, what is sent
+const double ROUNDING = 0.01;       // mm, a zero set at the end of a jog is off by part of a step
 
 // Step jogs under way at a time: one that runs and one that waits for it. With a report
 // every 40 ms that is enough for fast clicking, and after the last click at most
@@ -249,6 +250,7 @@ void ShopController::jogStart(QVector3D direction)
 
     // Another direction: the old one ends now, whatever becomes of the new one
     jogEnd();
+    if (m_goTo != NotGoing) endJog();
 
     for (int i = 0; i < 3; i++) direction[i] = direction[i] > 0 ? 1 : direction[i] < 0 ? -1 : 0;
     if (!direction.isNull() && isReadyToMove()) {
@@ -266,10 +268,9 @@ void ShopController::jogEnd()
     // The classic view ends its own jogs
     if (!m_active) return;
 
-    const bool holding = m_holding;
-    dropJog();
-    removeQueuedJogs();
-    if (holding) endJog();
+    m_jogWaiting = false;
+    if (m_holding) endJog();
+    else if (m_jogs > 0) removeQueuedJogs();
 }
 
 void ShopController::setStep(double mm)
@@ -309,7 +310,8 @@ void ShopController::goToXY0()
     // Never down, and never into the end of travel
     m_safeHeight = qMax<double>(m_position.z(),
         qMin<double>(m_workOffset.z() + SAFEHEIGHT, m_limits.max().z() - MachineLimits::CLEARANCE));
-    m_goingToZero = true;
+    m_goTo = Raising;
+    m_jogs = 0;                 // no press sent this
     if (m_safeHeight - m_position.z() >= SMALLEST)
         sendJog("G90G53Z" + number(m_safeHeight), QVector3D(0, 0, 1), ZSPEED);
     else
@@ -322,6 +324,7 @@ void ShopController::raiseZ()
     if (!m_active || !isFree() || !m_limits.ready()) return;
 
     const double distance = m_limits.jogDistance(2, 1, m_position.z(), RAISE);
+    m_jogs = 0;                 // no press sent this
     if (distance >= SMALLEST) sendJog("G91Z" + number(distance), QVector3D(0, 0, 1), ZSPEED);
     notify();
 }
@@ -387,7 +390,7 @@ void ShopController::connectionChanged()
 
     // The machine may go on with it by itself. It is ended as soon as it can be reached
     if (!isConnected() && m_active)
-        m_jogLost = m_jogLost || m_deviceState == frmMain::DeviceJog || m_jogAnswered || isJogPending();
+        m_jogLost = m_jogLost || isJogUnderWay();
 
     // Opening the port resets most controllers, so after a lost connection the
     // coordinate system has to be restored as after a reset
@@ -525,12 +528,15 @@ void ShopController::statusLine(const QString &line)
     static const QRegularExpression name("^<([^|>,]*)");
     static const QRegularExpression spindle("\\|FS:[^,|>]*,0*[1-9]|\\|A:[^|>]*[SC]");
 
+    const int stateBefore = m_deviceState;
     m_deviceState = m_main->m_deviceStatuses.key(name.match(line).captured(1), frmMain::DeviceUnknown);
     m_statusTime = m_clock.elapsed();
     m_idleReports = m_deviceState == frmMain::DeviceIdle ? m_idleReports + 1 : 0;
     m_justReset = false;
     m_moveAnswered = false;
-    m_jogAnswered = false;
+    // A report that cannot be read does not say that a jog is over
+    m_jogAnswered = m_deviceState == frmMain::DeviceUnknown
+        && (m_jogAnswered || stateBefore == frmMain::DeviceJog);
     m_placeChanged = false;
     m_systemAnswered = false;
     // frmMain reads these only after this
@@ -753,6 +759,10 @@ void ShopController::reset(bool positionLost)
 
 void ShopController::ask(Request request)
 {
+    // Homing would come between a jog and its release. In an alarm nothing moves, and a
+    // reset ends everything
+    if (!m_alarm && m_deviceState != frmMain::DeviceAlarm && !needsReset() && isJogUnderWay()) return;
+
     // Grbl may report only when homing is over, and then a press would start
     dropJog();
     if (needsReset()) reset(true);
@@ -854,7 +864,6 @@ void ShopController::switchJogging()
     // the timer: events that wait while Candle is busy do not look like silence
     m_keysHeld = true;
     m_quietTicks = 0;
-    dropJog();
     endJog();
 
     if (!m_active) return;
@@ -884,10 +893,13 @@ void ShopController::releaseJogButtons()
     }
 }
 
+// Ends whatever jogs, and drops the press. A Hold jog that was not let go counts as
+// one that runs, whatever the reports say
 void ShopController::endJog()
 {
-    const bool jogging = m_jogAnswered || m_deviceState == frmMain::DeviceJog || isJogPending();
+    const bool jogging = isJogUnderWay();
 
+    dropJog();
     removeQueuedJogs();
 
     // A stop or a reset ends it as well
@@ -901,7 +913,8 @@ void ShopController::continueEndingJog()
     if (!m_jogEnding || stopping()) return;
 
     // A jog cancel overtakes the lines that Grbl has not read yet
-    m_jogEnding = isJogPending() || m_deviceState == frmMain::DeviceJog;
+    m_jogEnding = isJogPending() || m_deviceState == frmMain::DeviceJog
+        || m_deviceState == frmMain::DeviceUnknown;
     if (m_jogEnding) m_main->m_currentConnection->send("\x85");
 }
 
@@ -948,12 +961,14 @@ void ShopController::startJog()
 // have been stopped or refused
 void ShopController::continueToZero()
 {
-    if (!m_goingToZero || (isReadyToMove() && !isJogOver())) return;
+    if (m_goTo == NotGoing || (isReadyToMove() && !isJogOver())) return;
 
-    m_goingToZero = false;
-    if (!isFree() || !isZeroKnown() || !isZeroInReach()) return;
+    const bool raised = m_goTo == Raising;
+    m_goTo = NotGoing;
+    if (!raised || !isFree() || !isZeroKnown() || !isZeroInReach()) return;
     if (m_position.z() < m_safeHeight - 0.05) return;       // more than the smallest step of Z
 
+    m_goTo = Crossing;
     sendJog("G90X0Y0", QVector3D(1, 1, 0), JOGSPEEDS[m_jogSpeed]);
 }
 
@@ -967,11 +982,13 @@ void ShopController::sendJog(const QString &words, const QVector3D &direction, d
     m_main->sendCommand("$J=G21" + words + "F" + number(feed), -3, m_main->m_settings->showUICommands());
 }
 
+// Forgets the press and the go to, and sends nothing: only for endJog(), or where no jog
+// can be running
 void ShopController::dropJog()
 {
     m_jogWaiting = false;
     m_holding = false;
-    m_goingToZero = false;
+    m_goTo = NotGoing;
 }
 
 void ShopController::removeQueuedJogs()
@@ -983,7 +1000,6 @@ void ShopController::removeQueuedJogs()
 // Afterwards there is no connection to end it with, and no reports to see it end
 void ShopController::endJogBeforeClosing()
 {
-    dropJog();
     endJog();
 
     QElapsedTimer time;
@@ -1124,6 +1140,14 @@ bool ShopController::isJogPending() const
     return false;
 }
 
+// Sent or about to be, and no report says yet that it is over
+bool ShopController::isJogUnderWay() const
+{
+    foreach (const CommandQueue &cq, m_main->m_queue)
+        if (cq.command.startsWith("$J", Qt::CaseInsensitive)) return true;
+    return m_holding || m_jogEnding || m_jogAnswered || m_deviceState == frmMain::DeviceJog || isJogPending();
+}
+
 bool ShopController::isMovePending() const
 {
     foreach (const CommandAttributes &ca, m_main->m_commands)
@@ -1177,7 +1201,8 @@ bool ShopController::isZeroInReach() const
 
     const QVector3D low = m_limits.min(), high = m_limits.max();
     for (int i = 0; i < 2; i++)
-        if (m_workOffset[i] < low[i] - 0.005 || m_workOffset[i] > high[i] + 0.005) return false;
+        if (m_workOffset[i] < low[i] + MachineLimits::CLEARANCE - ROUNDING
+                || m_workOffset[i] > high[i] - MachineLimits::CLEARANCE + ROUNDING) return false;
     return true;
 }
 

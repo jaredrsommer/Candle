@@ -290,6 +290,56 @@ class Hold(JogTest):
         candle.wait(lambda: self.at(candle, "X") > 150, 3, "the jog to be read")
         candle.wait(lambda: self.sim_state(candle) == "Idle", 2, "the jog to end")
 
+    def test_let_go_while_the_reports_are_damaged(self):
+        for unread in False, True:
+            for end in "jogEnd", "deactivate":
+                with self.subTest(unread=unread, end=end):
+                    candle = self.ready()
+                    if unread:
+                        candle.tool("gcode_send", command="G4 P1", waitMs=0)
+                        self.push(candle, x=1)
+                        candle.wait(lambda: self.jogs(candle), what="the jog line")
+                    else:
+                        self.held(candle, x=1)
+                    candle.sim({"damage": True})
+                    candle.wait(lambda: candle.state()["device"] == "Unknown", what="such a report")
+                    cancels = self.cancels(candle)
+                    candle.shop(end)
+                    # and again until a report can be read
+                    candle.wait(lambda: self.cancels(candle) > cancels + 5, 2, "more of them")
+                    if unread:
+                        candle.wait(lambda: self.at(candle, "X") > 150, 3, "the jog to be read")
+                    self.assertAtRest(candle, 1)
+                    self.assertLess(self.at(candle, "X"), 200)
+                    candle.sim({"damage": False})
+                    candle.shop("activate")
+                    self.free(candle)
+                    self.assertJogs(candle)
+
+    def test_home_does_not_come_between(self):
+        # before a report shows the jog; while it runs the screen refuses as well
+        for queued in False, True:
+            with self.subTest(queued=queued):
+                candle = self.ready()
+                if queued:
+                    self.full(candle)
+                else:
+                    candle.tool("gcode_send", command="G4 P1", waitMs=0)
+                self.push(candle, x=1)
+                if not queued:
+                    candle.wait(lambda: self.jogs(candle), what="the jog line")
+                self.assertEqual(candle.shop_state()["screen"], "Ready")
+                homings = candle.received().count("$H")
+                candle.shop("home")
+                self.assertNotEqual(candle.shop_state()["screen"], "Homing")
+                self.let_go(candle)
+                time.sleep(3.5 if queued else 1.2)
+                self.assertAtRest(candle, 0 if queued else 1)
+                self.assertLess(self.at(candle, "X"), 180)
+                self.assertEqual(candle.received().count("$H"), homings)
+                candle.shop("home")
+                self.assertEqual(candle.shop_state()["screen"], "Homing")
+
     def test_no_job_starts_behind_a_jog(self):
         candle = self.ready()
         candle.tool("gcode_send", command="G4 P1", waitMs=0)
@@ -687,17 +737,37 @@ class GoTo(JogTest):
                 self.assertAtRest(candle, 1 if z else 2)
                 self.assertGreater(self.at(candle, "X"), G54[0] + 1)
 
-    def test_not_after_a_press_or_a_lost_window(self):
-        for action in {"action": "jogEnd"}, {"action": "jogStart", "y": 1}:
-            with self.subTest(action):
-                candle = self.ready()
-                candle.shop("goToXY0")
-                candle.wait(lambda: self.at(candle, "Z") > -39, what="Z on its way")
-                candle.tool("shop_action", **action)
-                self.let_go(candle)
-                candle.sim({"speed": 20})
-                self.assertAtRest(candle, 1)
-                self.assertEqual(self.mpos(candle)[:2], [150, 100])
+    def test_goes_on_when_no_press_is_let_go(self):
+        # a button that is disabled or hidden calls jogEnd() too
+        candle = self.ready()
+        candle.shop("goToXY0")
+        candle.wait(lambda: self.at(candle, "Z") > -39, what="Z on its way")
+        self.let_go(candle)
+        candle.sim({"speed": 20})
+        candle.wait(lambda: self.at(candle, "X") < 149, what="X on its way")
+        candle.sim({"speed": REAL})
+        self.let_go(candle)
+        candle.sim({"speed": 20})
+        self.path(candle, lambda p: self.at_zero(p), 10)
+        self.assertEqual(len(self.jogs(candle)), 2)
+
+    def test_ended_by_a_press_or_deactivation(self):
+        def press(candle):
+            self.push(candle, y=1)
+            self.let_go(candle)
+
+        for z in True, False:
+            for end in press, lambda candle: candle.shop("deactivate"):
+                with self.subTest(z=z, end=end.__name__):
+                    candle = self.ready(at="X150 Y100 Z-40" if z else "X150 Y100 Z-5")
+                    candle.shop("goToXY0")
+                    axis, start = ("Z", -40) if z else ("X", 150)
+                    candle.wait(lambda: abs(self.at(candle, axis) - start) > 1, what="the way")
+                    end(candle)
+                    self.assertAtRest(candle, 1, timeout=2)
+                    self.assertFalse(self.at_zero(self.mpos(candle)))
+                    if z:
+                        self.assertLess(self.at(candle, "Z"), -16)
 
     def test_not_right_after_a_zero(self):
         # how high is safe is known with the next report
@@ -707,8 +777,8 @@ class GoTo(JogTest):
         candle.shop("goToXY0")
         self.assertAtRest(candle, 0)
 
-    def test_a_step_waits_for_the_end_of_it(self):
-        # where the step before ended says nothing any more
+    def test_a_step_ends_it_and_counts_from_there(self):
+        # and not from where the step before ended: that one would be cut to 9
         candle = self.ready(step=10, speed=20, at="X280 Y100 Z-5")
         self.push(candle, x=1)
         self.let_go(candle)
@@ -716,20 +786,28 @@ class GoTo(JogTest):
         self.free(candle)
         candle.sim({"speed": REAL})
         candle.shop("goToXY0")
-        candle.wait(lambda: self.at(candle, "X") < 289, what="X on its way")
+        candle.wait(lambda: self.at(candle, "X") < 288, what="X on its way")
         self.push(candle, x=1)
-        time.sleep(0.3)
-        self.assertEqual(len(self.jogs(candle)), 2)
+        candle.wait(lambda: len(self.jogs(candle)) == 3, 3, "the new step")
         self.let_go(candle)
-        candle.sim({"speed": 20})
-        self.assertAtRest(candle, 2)
+        self.assertEqual(self.jogs(candle)[2], "$J=G21G91X10F1300")
+        self.assertAtRest(candle, 3)
+        self.assertGreater(self.at(candle, "X"), 250)
 
     def test_a_zero_out_of_reach(self):
-        candle = self.ready()
-        candle.set_offset(320, 20, -20)
-        self.free(candle)
-        candle.shop("goToXY0")
-        self.assertAtRest(candle, 0)
+        # 1 mm is kept clear, as by every jog
+        for x, y, reached in ((1, 1, True), (299, 199, True), (0, 0, False), (0.98, 20, False),
+                              (20, 0.98, False), (299.02, 20, False), (20, 199.02, False),
+                              (320, 20, False)):
+            with self.subTest(x=x, y=y):
+                candle = self.ready(speed=20, at="X150 Y100 Z-5")
+                candle.set_offset(x, y, -20)
+                self.free(candle)
+                candle.shop("goToXY0")
+                if reached:
+                    self.path(candle, lambda p: abs(p[0] - x) + abs(p[1] - y) < 0.001, 10)
+                else:
+                    self.assertAtRest(candle, 0)
 
     def test_raise_z(self):
         candle = self.ready(speed=20)
