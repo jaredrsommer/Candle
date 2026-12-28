@@ -1340,6 +1340,23 @@ class Homed(ShopTest):
             candle.click("cmdReset")
             self.assertTrue(self.homed(candle))
 
+    def test_leaving_check_mode_right_after_a_move(self):
+        # which was only checked: the machine has not moved
+        for active in (True, False):
+            with self.subTest(active=active):
+                candle = self.candle()
+                if not active:
+                    candle.shop("deactivate")
+                candle.click("cmdCheck")
+                candle.wait(lambda: candle.state()["device"] == "Check", what="check mode")
+                candle.sim({"lag": 0.4})
+                candle.tool("gcode_send", command="G1 X50 F300", waitMs=0)
+                candle.click("cmdCheck")
+                time.sleep(0.2)
+                candle.sim({"lag": 0})
+                candle.wait(lambda: candle.state()["device"] == "Idle", what="the reset")
+                self.assertTrue(self.homed(candle))
+
     def test_an_alarm_clears_it(self):
         with Candle() as candle:
             candle.home()

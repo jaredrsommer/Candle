@@ -208,9 +208,11 @@ void ShopController::rawLine(const QString &line)
 void ShopController::resetSent()
 {
     if (!m_ownReset) {
-        const bool moving = isHoming() || isMovePending() || m_moveAnswered || m_jogAnswered
+        // In check mode lines are only checked
+        const bool moving = !m_checkMode && (isHoming() || isMovePending()
+            || m_moveAnswered || m_jogAnswered
             || m_deviceState == frmMain::DeviceRun || m_deviceState == frmMain::DeviceJog
-            || m_deviceState == frmMain::DeviceHome || m_deviceState == frmMain::DeviceHold1;
+            || m_deviceState == frmMain::DeviceHome || m_deviceState == frmMain::DeviceHold1);
 
         if (moving) forgetPosition();
         m_request = NoRequest;
