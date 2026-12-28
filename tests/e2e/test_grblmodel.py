@@ -104,6 +104,27 @@ class AlarmLockAndHoming(Base):
         self.assertEqual(m.state, "Idle")
 
 
+class Settings(Base):
+    def test_a_setting_is_written_at_rest_only(self):
+        m = free()
+        self.assertEqual(send(m, "$130=100.5"), ["ok"])
+        self.assertIn("$130=100.5", send(m, "$$"))
+        self.assertEqual(send(m, "$130=X", "$999=1"), ["error:3", "error:3"])
+        send(m, "G1 X-5 F600")
+        m.step(0.1)
+        self.assertEqual(send(m, "$130=200"), ["error:8"])
+        self.assertIn("$130=100.5", send(free(s130="100.5"), "$$"))
+
+    def test_restoring_the_defaults_resets(self):
+        m = free()
+        send(m, "$130=100", "G91")
+        out = send(m, "$RST=$")
+        self.assertEqual(out[1], "ok")
+        self.assertTrue(out[-1].startswith("Grbl"))
+        self.assertIn("$130=300.000", send(m, "$$"))
+        self.assertIn("G90", send(m, "$G")[0])
+
+
 class Motion(Base):
     def test_feed_move_takes_cruise_plus_acceleration_time(self):
         # 10 mm at 10 mm/s with 10 mm/s^2: 1.0 s of travel plus 1.0 s of ramps.

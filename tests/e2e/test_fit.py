@@ -189,6 +189,43 @@ class Fit(FitTest):
         self.assertMain(candle, "Start", True)
         self.assertFalse(candle.state()["outline"]["visible"])
 
+    def outline_width(self, candle):
+        outline = candle.state()["outline"]
+        return outline["visible"] and outline["right"] - outline["left"]
+
+    def test_the_size_is_changed(self):
+        # in the console or by a script, and Candle asks for it by itself
+        candle = self.ready_view(job="outside.nc")
+        self.fits(candle, OUTSIDE)
+        for size, text in ("250", "Goes 170 mm past X+"), ("500.0", FITS):
+            with self.subTest(size):
+                candle.tool("gcode_send", command=f"$130={size}", waitMs=0)
+                self.fits(candle, text)
+                candle.wait(lambda: abs(self.outline_width(candle) - float(size)) < 0.01, what="the outline")
+        candle.tool("gcode_send", command="$RST=$", waitMs=0)
+        # The controller starts anew then, and so does what is known about it
+        candle.wait(lambda: candle.shop_state()["fit"] != FITS, what="the text to go")
+        self.assertNotEqual(candle.shop_state()["fit"][:4], "Fits")
+        candle.home()
+        self.fits(candle, OUTSIDE)
+        self.assertLess(abs(self.outline_width(candle) - 300), 0.01)
+
+    def test_nothing_is_asked_during_a_job(self):
+        candle = self.ready_view()
+        self.fits(candle, FITS)
+        candle.sim({"speed": SLOW})
+        start = len(candle.received())
+        # In one go: the settings are changed, and the job starts before they are read
+        candle.tool("gcode_send", command="G4 P0.5", waitMs=0)
+        candle.tool("gcode_send", command="$130=250", waitMs=0)
+        candle.wait(lambda: "$130=250" in candle.received()[start:], what="the setting")
+        candle.wait(lambda: "$$" in candle.received()[start:], what="the question")
+        self.fits(candle, FITS)
+        candle.click("shopMain")
+        self.cutting(candle)
+        time.sleep(2)
+        self.assertEqual(candle.received()[start:].count("$$"), 1)
+
     def test_without_a_program(self):
         candle = self.ready_view(job=None)
         self.fits(candle, "")

@@ -34,6 +34,8 @@ public:
     bool isActive() const { return m_active; }
     ShopState state() const;
     const MachineLimits &limits() const { return m_limits; }
+    // Not after a travel setting was changed, until the settings are read anew
+    bool isSizeKnown() const { return m_limits.sizeKnown() && !m_sizeWanted; }
 
     // Hooks for frmMain
     void rawLine(const QString &line);          // every line, before frmMain handles it
@@ -136,6 +138,7 @@ private:
     void sendRequest();
     void continueSending();
     void restoreCoordinateSystem();
+    void askForSize();
     void keepChosenSystem();
     void endJob();
     void cutOff();
@@ -207,7 +210,7 @@ private:
     bool mayStartJog() const { return m_active && !isStale() && !isLoading() && isReadyToMove(); }
     bool mayZero() const;
     bool mayGoToXY0() const { return mayStartJog() && isFree() && isZeroKnown() && isZeroInReach(); }
-    bool mayRaiseZ() const { return mayStartJog() && isFree() && m_limits.ready(); }
+    bool mayRaiseZ() const { return mayStartJog() && isFree() && m_limits.ready() && isSizeKnown(); }
     bool mayOverride() const { return m_active && isConnected() && !isStale(); }
     bool mayOpen() const;
     bool isZeroInReach() const;
@@ -230,6 +233,7 @@ private:
     int m_alarm = 0;
     bool m_alarmNeedsReset = false;
     MachineLimits m_limits;
+    bool m_sizeWanted = false;                  // these are old: the settings have to be read
     bool m_directionsWanted = false;            // homed: the next report tells them
     QVector3D m_position;                       // machine, by the last report
     QVector3D m_workOffset;

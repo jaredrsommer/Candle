@@ -6638,7 +6638,7 @@ void frmMain::updateMachineBounds()
     const MachineLimits &limits = m_shop->limits();
 
     if (m_shop->isActive())
-        m_machineBoundsDrawer->setVisible(limits.ready() && !m_programLoading);
+        m_machineBoundsDrawer->setVisible(limits.ready() && m_shop->isSizeKnown() && !m_programLoading);
     else if (set.contains(22))
         m_machineBoundsDrawer->setVisible(set[22]);
 

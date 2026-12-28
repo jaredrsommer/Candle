@@ -77,6 +77,13 @@ bool changesZero(const QString &words)
     return words.contains(change);
 }
 
+// A travel setting, or all of them
+bool changesSize(const QString &words)
+{
+    static const QRegularExpression change("^\\$(0*13[012](\\.0*)?=|RST=)");
+    return words.contains(change);
+}
+
 bool changesModes(const QString &words)
 {
     static const QRegularExpression change("G(1[789]|2[01]|9[01]|5[4-9])(?![\\d.])|M0*(2|30)(?!\\d)");
@@ -469,6 +476,7 @@ void ShopController::settingsReceived()
 {
     const QMap<int, float> &settings = m_main->m_settings->deviceSettings();
     m_limits.setTravel(QVector3D(settings.value(130), settings.value(131), settings.value(132)));
+    m_sizeWanted = false;
     notify();
 }
 
@@ -677,6 +685,7 @@ void ShopController::statusLine(const QString &line)
     if (isJogOver()) m_jogs = 0;
     continueEndingJog();
     restoreCoordinateSystem();
+    askForSize();
     continueToZero();
     startJog();
 }
@@ -697,6 +706,11 @@ void ShopController::answerLine(bool ok)
         if (command == "$#" && m_clock.elapsed() - m_readyTime >= SETTINGSTIME) m_settled = true;
         if (!ok) return;
 
+        if (changesSize(command)) {
+            // Candle reads the settings only after a reset and homing
+            m_sizeWanted = true;
+            m_main->updateMachineBounds();
+        }
         if (command.startsWith("$J")) {
             m_jogAnswered = true;
         } else if (command == "$H") {
@@ -928,6 +942,17 @@ void ShopController::restoreCoordinateSystem()
     m_main->sendCommand(m_restoreSystem, -1, m_main->m_settings->showUICommands());
 }
 
+// At rest only: Grbl refuses that otherwise, and Candle would forget the settings
+void ShopController::askForSize()
+{
+    if (!m_active || !m_sizeWanted || m_deviceState != frmMain::DeviceIdle || !isSettled() || isHoming()
+            || stopping() || m_held || m_request != NoRequest || !m_restoreSystem.isEmpty()
+            || m_goTo != NotGoing || !isJogOver() || m_main->m_senderState != frmMain::SenderStopped
+            || !m_main->m_commands.isEmpty() || !m_main->m_queue.isEmpty()) return;
+
+    m_main->sendCommand("$$", -2, m_main->m_settings->showUICommands());
+}
+
 void ShopController::keepChosenSystem()
 {
     if (m_restoreSystem.isEmpty()) return;
@@ -1056,7 +1081,7 @@ void ShopController::startJog()
         m_jogWaiting = false;
         return;
     }
-    if (m_jogEnding || !isPlaceKnown()) return;
+    if (m_jogEnding || !isPlaceKnown() || m_sizeWanted) return;
 
     const bool hold = m_jogStep == 0;
     if (isJogOver()) {
@@ -1288,7 +1313,7 @@ bool ShopController::isProgramReadable() const
 // Whether m_fit is about what would happen now
 bool ShopController::isFitKnown() const
 {
-    if (!m_active || !m_limits.ready() || isHoming() || !isProgramReadable()) return false;
+    if (!m_active || !isSizeKnown() || !m_limits.ready() || isHoming() || !isProgramReadable()) return false;
 
     // A job that runs was checked, and nothing it may change unnoticed is left then
     if (m_main->m_senderState == frmMain::SenderStopped || m_main->m_senderState == frmMain::SenderChangingTool) {
@@ -1296,7 +1321,7 @@ bool ShopController::isFitKnown() const
 
         const auto changes = [](const QString &command) {
             const QString line = words(command);
-            return changesZero(line) || changesModes(line);
+            return changesZero(line) || changesModes(line) || changesSize(line);
         };
         foreach (const CommandAttributes &ca, m_main->m_commands) if (changes(ca.command)) return false;
         foreach (const CommandQueue &cq, m_main->m_queue) if (changes(cq.command)) return false;
@@ -1548,7 +1573,7 @@ bool ShopController::isZeroKnown() const
 
 bool ShopController::isZeroInReach() const
 {
-    if (!m_limits.ready()) return false;
+    if (!isSizeKnown() || !m_limits.ready()) return false;
 
     const QVector3D low = m_limits.min(), high = m_limits.max();
     for (int i = 0; i < 2; i++)
@@ -1666,11 +1691,13 @@ ShopState ShopController::state() const
         m_main->toMetric(ui->txtMPosZ->value()));
     s.homed = m_homed;
     s.unlocked = m_unlocked;
-    s.sizeKnown = m_limits.sizeKnown();
-    s.limitsKnown = m_limits.ready();
+    s.sizeKnown = isSizeKnown();
+    s.limitsKnown = isSizeKnown() && m_limits.ready();
     s.zeroInReach = isZeroInReach();
-    if (!isLoading() && !m_limits.ready() && !isHoming()) {
-        s.fit = fitText(FitResult(), m_limits);
+    if (!isLoading() && !s.limitsKnown && !isHoming()) {
+        MachineLimits limits = m_limits;
+        if (!isSizeKnown()) limits.setTravel(QVector3D());
+        s.fit = fitText(FitResult(), limits);
     } else if (isFitKnown()) {
         s.fit = m_notChecked.isEmpty() ? fitText(m_fit, m_limits) : m_notChecked;
         s.fitProblem = m_fit.checked && !m_fit.fits;

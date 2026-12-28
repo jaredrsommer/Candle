@@ -95,6 +95,7 @@ class GrblModel:
     def __init__(self, settings, home_sign=(-1, -1, -1), accept_m6=False):
         self.wco_every = 1          # reports; 10 to 30 in Grbl
         self.settings = {int(k): str(v) for k, v in settings.items()}
+        self._defaults = dict(self.settings)
         self.home_sign = tuple(home_sign)
         self.accept_m6 = accept_m6
         self.mpos = [0.0, 0.0, 0.0]
@@ -557,9 +558,20 @@ class GrblModel:
                            for s, p in zip(self.home_sign, self.mpos))
             self._busy, self._timer = "home", 1.0 + distance / (self._setting(25) / 60)
             return BUSY
+        elif line in ("$RST=$", "$RST=*"):      # of the rest only the settings are modelled
+            self.settings = dict(self._defaults)
+            out += ["[MSG:Restoring defaults]", "ok"]
+            self._reset()
+            out.append(BANNER)
+            return SILENT
+        elif command.isdigit() and re.fullmatch(r"\$\d+=\d+(\.\d*)?", line):
+            number, value = line[1:].split("=")
+            if int(number) not in self.settings:
+                return ERR_STATEMENT
+            self.settings[int(number)] = value
         elif command == "H" or not NUMBER.match(line, 2 if command == "N" else 1):
             return ERR_STATEMENT if command in "HS" else ERR_NUMBER
-        else:                                   # setting writes are not modelled
+        else:
             return ERR_STATEMENT
         return 0
 
