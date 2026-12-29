@@ -4902,8 +4902,10 @@ void frmMain::updateParserInBackground()
         // Free resources in separate task for fast finish
         QtConcurrent::run([=] { delete gp; });
 
+        // Queued always: with no free thread in the pool waitForFinished() runs this in the main
+        // thread, and publishToolpath() would wait for what it is called by
         if (!isCancelled())
-            QMetaObject::invokeMethod(this, [=] { publishToolpath(update); });
+            QMetaObject::invokeMethod(this, [=] { publishToolpath(update); }, Qt::QueuedConnection);
     });
 }
 

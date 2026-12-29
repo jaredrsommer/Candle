@@ -1,15 +1,19 @@
 """The program Candle holds: its file goes away during the job, or its lines are changed
-just before the start. In both views.
+just before the start or before it is saved.
 
 Run: python3 tests/e2e/run_parallel.py test_program
 """
 
+import ctypes
 import os
 import re
+import shutil
+import signal
+import subprocess
 import tempfile
 import time
 
-from harness import ToolError, file_lines
+from harness import DEFAULT_BINARY, ToolError, file_lines
 from test_view import ViewTest
 
 
@@ -127,3 +131,87 @@ class Edited(ProgramTest):
         candle.shop("deactivate")
         candle.trigger("actViewShop")
         self.assertRuns(candle, lines, shop=True)
+
+
+# One thread in Qt's pool, and a signal that keeps it busy
+ONE_THREAD = """
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <signal.h>
+#include <time.h>
+#include <unistd.h>
+
+long sysconf(int name)
+{
+    long (*real)(int) = (long (*)(int))dlsym(RTLD_NEXT, "sysconf");
+    return name == _SC_NPROCESSORS_ONLN ? 1 : real(name);
+}
+
+static void busy(int number)
+{
+    struct timespec left = { 5, 0 };
+    while (nanosleep(&left, &left)) { }
+}
+
+__attribute__((constructor)) static void start(void) { signal(SIGUSR1, busy); }
+"""
+
+
+class Saved(ProgramTest):
+    """Saving needs the toolpath of the edited program, and the pool has no thread for it: the
+    main thread makes it by itself then."""
+
+    def binary(self):
+        """Candle with ONE_THREAD."""
+        compiler = shutil.which("cc")
+        if not compiler:
+            self.skipTest("no C compiler")
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        library, path = (os.path.join(folder.name, name) for name in ("one.so", "candle"))
+        subprocess.run([compiler, "-shared", "-fPIC", "-x", "c", "-", "-o", library, "-ldl"],
+                       input=ONE_THREAD, text=True, check=True)
+        binary = os.path.realpath(os.environ.get("CANDLE_BIN") or DEFAULT_BINARY)
+        with open(path, "w") as f:
+            f.write(f'#!/bin/sh\nLD_PRELOAD="{library}" exec "{binary}" "$@"\n')
+        os.chmod(path, 0o755)
+        return path
+
+    def pool(self, pid):
+        """The threads of Qt's pool."""
+        found = []
+        for thread in os.listdir(f"/proc/{pid}/task"):
+            with open(f"/proc/{pid}/task/{thread}/comm") as f:
+                if f.read().strip() == "Thread (pooled)":
+                    found.append(int(thread))
+        return found
+
+    def test_with_no_free_thread(self):
+        path = self.program(50)
+        lines = file_lines(path)
+        candle = self.candle(path, shop=False, active=False, binary=self.binary())
+        x = self.xinput(candle)
+        before = candle.shop_state()["lines"]
+        x.click("tblProgram")
+        time.sleep(0.3)
+        candle.tool("file_load", path=path)     # a thread without work ends after a while
+        time.sleep(0.5)
+        pid = candle._candle.pid
+        threads = self.pool(pid)
+        self.assertEqual(len(threads), 1)
+        self.assertEqual(ctypes.CDLL(None).tgkill(pid, threads[0], signal.SIGUSR1), 0)
+        for number in 1, 2:
+            x.key("Insert", True)
+            x.key("Insert", False)
+            candle.wait(lambda: candle.shop_state()["lines"] == before + number, 4, "the new line")
+        self.assertFalse(candle.enabled("cmdFileSend"))
+
+        candle.trigger("actFileSave")
+        self.assertTrue(candle.enabled("cmdFileSend"))      # the thread is busy still
+        self.assertEqual(len(file_lines(path)), len(lines))
+        time.sleep(6)                                       # what the thread has left to do is old
+        self.assertTrue(candle.enabled("cmdFileSend"))
+        self.assertEqual(candle.shop_state()["lines"], before + 2)
+        self.start(candle, shop=False)
+        self.done(candle, shop=False)
+        self.assertEqual(candle.program_lines(), lines)
