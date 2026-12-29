@@ -6,7 +6,7 @@ name: Shop / Windows (32-bit)
 on:
   workflow_dispatch:
   push:
-    branches: [shop-view, shop-win32]
+    branches: [shop-win32]
     paths:
       - 'src/**'
       - 'tests/**'
@@ -28,6 +28,7 @@ env:
 
 jobs:
   build:
+    timeout-minutes: 350
     # windows-latest ships VS 2026 without the ATL component; the vcpkg
     # 'atl' port (qt5 dependency) fails to find atlbase.h there.
     runs-on: windows-2022
@@ -84,11 +85,6 @@ jobs:
     - name: Build
       run: cmake --build build --config ${{ env.BUILD_TYPE }} --parallel 4
 
-    - name: Unit tests
-      run: |
-        $env:PATH = "$PWD\build\vcpkg_installed\x86-windows\bin;$env:PATH"
-        ctest --test-dir build -C ${{ env.BUILD_TYPE }} --output-on-failure --no-tests=error
-
     - name: Install
       run: cmake --install build --config ${{ env.BUILD_TYPE }}
 
@@ -133,3 +129,10 @@ jobs:
       with:
         name: CandleShop-32bit
         path: stage
+
+    # After the upload: a fault in a test must not cost the folder. The run still fails.
+    - name: Unit tests
+      timeout-minutes: 12
+      run: |
+        $env:PATH = "$PWD\build\vcpkg_installed\x86-windows\bin;$env:PATH"
+        ctest --test-dir build -C ${{ env.BUILD_TYPE }} --output-on-failure --no-tests=error
