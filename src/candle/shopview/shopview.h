@@ -54,7 +54,8 @@ private slots:
     void onMainClicked();
 
 private:
-    enum MainAction { NoAction, HomeAction, StartAction, StartAnywayAction, PauseAction, ResumeAction, GoOnAction };
+    enum MainAction { NoAction, HomeAction, StartAction, StartAnywayAction, PauseAction, ResumeAction, GoOnAction,
+        ReleaseAction };
 
     QWidget *createHeader();
     QWidget *createLeft();

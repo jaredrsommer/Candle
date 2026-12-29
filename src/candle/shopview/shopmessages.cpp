@@ -158,10 +158,13 @@ bool ShopController::mayClose()
 bool ShopController::maySkip() const
 {
     if (!m_active || isStale() || stopping() || m_questions.current() != ShopQuestions::Error) return false;
+    // Nor while the door is open
+    if (isDoorOpen() || m_deviceState == frmMain::DeviceDoor3) return false;
 
     // Grbl takes no "~" while the machine brakes. In check mode it takes no hold. And without
     // one for long, it was released by something else
     return m_deviceState == frmMain::DeviceHold0 || m_deviceState == frmMain::DeviceCheck
+        || m_deviceState == frmMain::DeviceDoor0
         || (m_clock.elapsed() - m_errorTime >= NOHOLDTIME
             && m_deviceState != frmMain::DeviceHold1 && m_deviceState != frmMain::DeviceUnknown);
 }

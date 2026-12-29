@@ -2044,6 +2044,28 @@ class Disconnects(ShopTest):
         self.screen(candle, "Disconnected")
         self.assertFalse(candle.shop_state()["leftRunning"])
 
+    def test_it_says_so_without_a_job_and_a_spindle(self):
+        def home(candle):
+            candle.shop("home")
+
+        def move(candle):
+            candle.tool("gcode_send", command="G53 G1 X200 F900", waitMs=0)
+
+        def card(candle):
+            candle.sim({"card": ["G21 G90", "G1 X60 F600", "G1 X0 F600"], "name": "a.nc"})
+
+        for start, state in (home, "Home"), (move, "Run"), (card, "Run"):
+            with self.subTest(start.__name__):
+                candle = self.candle(speed=0.1, shop=True)
+                candle.wait(lambda: "home" in candle.shop_state()["may"], what="Home")
+                start(candle)
+                candle.wait(lambda: candle.sim({"get": "state"})["state"] == state, what=state)
+                time.sleep(0.5)
+                candle.sim({"disconnect": True})
+                self.screen(candle, "Disconnected")
+                self.assertTrue(candle.shop_state()["leftRunning"])
+            self.doCleanups()
+
     def test_home_is_not_offered_until_candle_has_reset_the_controller(self):
         """That comes a second after the connection, and the request would be lost with it."""
         candle = self.candle()

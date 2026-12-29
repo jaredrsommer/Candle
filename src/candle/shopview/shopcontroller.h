@@ -246,6 +246,9 @@ private:
     bool isJustReleased() const;
     static const int TOOLCOMMANDS = -1;         // no line of the program
     bool isDoorOpen() const;
+    bool isAtDoor() const;
+    bool onlyReleases() const;
+    bool isToolCommandPending() const;
     int waitingLine() const;
     int timeLeft(int line) const;
     void askForTimes();

@@ -6231,14 +6231,21 @@ void frmMain::updateProgramEstimatedTime(const QVector<LineSegment> &lines, bool
     if (!lines.size()) {
         ui->glwVisualizer->setSpendTime(QTime(0, 0, 0));
         ui->glwVisualizer->setEstimatedTime(QTime(0, 0, 0));
-        m_shop->setLineTimes(QVector<float>());
+        // This may be the thread that reads the changed program
+        QMetaObject::invokeMethod(ui->glwVisualizer, [=] { m_shop->setLineTimes(QVector<float>()); });
         return;
     }
 
     m_updateProgramEstimatedTimeFuture = QtConcurrent::run([=, &future = m_updateProgramEstimatedTimeFuture]
     {
         auto set = m_settings->deviceSettings();
-        auto estimator = new TimeEstimator(
+        const int x = (int)set.value(120, 0) * 3600, y = (int)set.value(121, 0) * 3600,
+            z = (int)set.value(122, 0) * 3600;
+        // The classic view takes them in another order, and its number stays as it was
+        const QList<int> classic { y, z, x, (int)set.value(123, 0) * 3600 };
+        const QList<int> ordered { x, y, z, (int)set.value(123, 0) * 3600 };
+
+        const auto create = [=](const QList<int> &accelerations) { return new TimeEstimator(
             lines,
             {
                 set.value(100, 0),
@@ -6252,12 +6259,7 @@ void frmMain::updateProgramEstimatedTime(const QVector<LineSegment> &lines, bool
                 (int)set.value(112, 0),
                 (int)set.value(113, 0)
             },
-            {
-                (int)set.value(121, 0) * 3600,
-                (int)set.value(122, 0) * 3600,
-                (int)set.value(120, 0) * 3600,
-                (int)set.value(123, 0) * 3600
-            },
+            accelerations,
             ui->slbFeedOverride->isChecked(),
             ui->slbRapidOverride->isChecked(),
             ui->slbFeedOverride->value() / 100.0f,
@@ -6265,26 +6267,34 @@ void frmMain::updateProgramEstimatedTime(const QVector<LineSegment> &lines, bool
             false,
             0.0f,
             set.value(11, 0.01f)
-        );
+        ); };
+        auto estimator = create(onlyShop ? ordered : classic);
 
         auto t = estimator->calculateTime([=] { return future.isCanceled(); });
+
+        if (!onlyShop && !future.isCanceled()) {
+            auto r = QTime(0, 0, 0);
+            r = r.addSecs(qMin((int)(t * 60), 23 * 3600 + 59 * 60 + 59));
+
+            QMetaObject::invokeMethod(ui->glwVisualizer, [=]
+            {
+                ui->glwVisualizer->setSpendTime(QTime(0, 0, 0));
+                ui->glwVisualizer->setEstimatedTime(r);
+            });
+        }
+
+        // Also if it was cut short: at its very start the future may look canceled
+        if (((!onlyShop && classic != ordered) || estimator->progress() < 100) && !future.isCanceled()) {
+            QtConcurrent::run([=] { delete estimator; });
+            estimator = create(ordered);
+            estimator->calculateTime([=] { return future.isCanceled(); });
+        }
         auto lineTimes = estimator->lineTimes();
 
         QtConcurrent::run([=] { delete estimator; });
 
-        if (future.isCanceled())
-            return;
-
-        auto r = QTime(0, 0, 0);
-        r = r.addSecs(qMin((int)(t * 60), 23 * 3600 + 59 * 60 + 59));
-
-        QMetaObject::invokeMethod(ui->glwVisualizer, [=]
-        {
-            m_shop->setLineTimes(lineTimes);
-            if (onlyShop) return;
-            ui->glwVisualizer->setSpendTime(QTime(0, 0, 0));
-            ui->glwVisualizer->setEstimatedTime(r);
-        });
+        if (!future.isCanceled())
+            QMetaObject::invokeMethod(ui->glwVisualizer, [=] { m_shop->setLineTimes(lineTimes); });
     });
 }
 

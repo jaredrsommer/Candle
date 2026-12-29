@@ -609,7 +609,7 @@ void ShopView::showMain(const ShopState &state)
         if (state.doorOpen) text = tr("Door open");
         main = tr("Resume");
         // A press that began before the M0 was announced does not pass it
-        m_action = state.waitingLine ? GoOnAction : ResumeAction;
+        m_action = state.waitingLine ? GoOnAction : state.onlyReleases ? ReleaseAction : ResumeAction;
         enabled = state.mayResume;
         break;
     }
@@ -676,7 +676,8 @@ void ShopView::onMainClicked()
     case StartAnywayAction: m_controller->start(); break;
     case PauseAction: m_controller->pause(); break;
     case ResumeAction:
-    case GoOnAction: m_controller->resume(); break;
+    case GoOnAction:
+    case ReleaseAction: m_controller->resume(); break;
     case NoAction: break;
     }
 }

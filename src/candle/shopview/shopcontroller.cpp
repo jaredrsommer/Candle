@@ -245,7 +245,7 @@ void ShopController::resume()
         apply(m_hold.resume());
         released();
         continueSending();
-    } else if (waitingLine() != TOOLCOMMANDS && (m_main->m_senderState == frmMain::SenderPaused
+    } else if (!onlyReleases() && (m_main->m_senderState == frmMain::SenderPaused
             || m_main->m_senderState == frmMain::SenderChangingTool)) {
         // Paused in the classic view, or by M6
         m_main->ui->cmdFilePause->click();
@@ -467,6 +467,10 @@ void ShopController::resetSent()
 
 void ShopController::connectionChanged()
 {
+    const bool working = m_main->m_senderState != frmMain::SenderStopped || m_main->m_sdRun
+        || m_spindle == SpindleOn || isHoming() || isMovePending() || isJogUnderWay()
+        || m_deviceState == frmMain::DeviceRun || m_deviceState == frmMain::DeviceHome;
+
     m_hold.clear();
     m_held = false;
     m_request = NoRequest;
@@ -478,8 +482,7 @@ void ShopController::connectionChanged()
 
     if (isConnected() && !m_main->m_settings->resetOnConnection()) m_leftRunning = false;
     if (!isConnected() && m_active)
-        m_leftRunning = m_leftRunning || m_main->m_senderState != frmMain::SenderStopped
-            || m_spindle == SpindleOn || isJogUnderWay();
+        m_leftRunning = m_leftRunning || working;
 
     // The machine may go on with it by itself. It is ended as soon as it can be reached
     if (!isConnected() && m_active)
@@ -1312,7 +1315,7 @@ int ShopController::timeLeft(int line) const
 // Those of the open file may be from before the settings of the machine were known
 void ShopController::askForTimes()
 {
-    if (!m_active || !isSettled() || isLoading() || !hasProgram()
+    if (!m_active || !isSettled() || !isProgramReadable()
             || m_main->m_senderState != frmMain::SenderStopped
             || m_main->m_updateProgramEstimatedTimeFuture.isRunning()) return;
 
@@ -1630,22 +1633,50 @@ bool ShopController::isDoorOpen() const
     return m_deviceState == frmMain::DeviceDoor1 || m_deviceState == frmMain::DeviceDoor2;
 }
 
+// Also closed again, until it is released, and while the spindle speeds up after that
+bool ShopController::isAtDoor() const
+{
+    return isDoorOpen() || m_deviceState == frmMain::DeviceDoor0 || m_deviceState == frmMain::DeviceDoor3;
+}
+
+// Whether resume() sends no more than "~": the machine has to be let go before the job can go on,
+// or during a tool change before the new tool can be zeroed
+bool ShopController::onlyReleases() const
+{
+    return waitingLine() == TOOLCOMMANDS || m_deviceState == frmMain::DeviceDoor0
+        || (m_deviceState == frmMain::DeviceHold0 && m_main->m_senderState == frmMain::SenderChangingTool);
+}
+
+// Those of the settings, and whatever else is not Candle's own question
+bool ShopController::isToolCommandPending() const
+{
+    if (!m_main->m_queue.isEmpty()) return true;
+    foreach (const CommandAttributes &ca, m_main->m_commands)
+        if (!ca.command.startsWith('$')) return true;
+    return false;
+}
+
 bool ShopController::mayResume() const
 {
     if (!m_active || isStale() || isLoading()) return false;
 
     const ShopState::Screen current = screen();
     if (current != ShopState::Paused && current != ShopState::ChangingTool) return false;
-    if (m_questions.current() != ShopQuestions::None || isDoorOpen()) return false;
+    if (m_questions.current() != ShopQuestions::None || isDoorOpen()
+            || m_deviceState == frmMain::DeviceDoor3) return false;
 
     const bool paused = m_hold.phase() == HoldSequence::Paused;
 
     // A jog during the tool change: Grbl refuses the program's lines until it is over
     if (!paused && m_main->m_senderState == frmMain::SenderChangingTool
             && (isJogUnderWay() || m_jogWaiting || m_goTo != NotGoing)) return false;
-    if (!paused && waitingLine() != TOOLCOMMANDS
-            && (m_main->m_senderState == frmMain::SenderPaused || m_main->m_senderState == frmMain::SenderChangingTool))
-        return m_main->ui->cmdFilePause->isEnabled();
+    if (!paused && !onlyReleases()
+            && (m_main->m_senderState == frmMain::SenderPaused || m_main->m_senderState == frmMain::SenderChangingTool)) {
+        // The second click of a double click does not go on with the job. And an M0 in the tool
+        // change commands would not be announced any more
+        return m_main->ui->cmdFilePause->isEnabled() && !isJustReleased()
+            && !(m_main->m_senderState == frmMain::SenderChangingTool && isToolCommandPending());
+    }
     // From here on it is "~"
     return !isJustReleased() && (!waitingLine() || isAnnounced());
 }
@@ -1783,7 +1814,8 @@ ShopState::Screen ShopController::screen() const
     if (m_main->m_sdRun) return ShopState::RunningFromSd;
 
     if (m_questions.current() == ShopQuestions::Error)
-        return m_deviceState == frmMain::DeviceHold0 ? ShopState::Paused : ShopState::Pausing;
+        return m_deviceState == frmMain::DeviceHold0 || m_deviceState == frmMain::DeviceDoor0
+            || m_deviceState == frmMain::DeviceDoor1 ? ShopState::Paused : ShopState::Pausing;
     if (m_hold.phase() == HoldSequence::Pausing) return ShopState::Pausing;
     if (m_hold.phase() == HoldSequence::Paused) return ShopState::Paused;
 
@@ -1851,12 +1883,17 @@ ShopState ShopController::state() const
     if (s.panel == ShopState::WaitingPanel) {
         s.waitingLine = waitingLine();
         s.waitingComment = waitingComment(s.waitingLine);
+    }
+    if (s.panel == ShopState::WaitingPanel || s.panel == ShopState::ToolChangePanel) {
         s.spindleTurns = m_spindleTurns;
         s.spindleMayTurn = m_spindle != SpindleOff;
+        s.spindleReturns = isAtDoor() && m_spindle == SpindleOn;
     }
     s.mayWaitAgain = m_mayHoldAgain;
     s.changingTool = isChangingTool();
     s.doorOpen = isDoorOpen();
+    s.held = isAtDoor() || m_deviceState == frmMain::DeviceHold0 || m_deviceState == frmMain::DeviceHold1;
+    s.onlyReleases = onlyReleases();
     s.leftRunning = m_leftRunning;
     s.messageTitle = m_messageTitle;
     s.messageText = m_messageText;

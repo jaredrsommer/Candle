@@ -33,6 +33,8 @@ ShopPanel::ShopPanel(QWidget *parent) : QFrame(parent)
         label->setTextFormat(Qt::PlainText);
         label->setWordWrap(true);
     }
+    // Beside the left edge a wrapped one gets a width that hides its second line
+    m_spindle->setWordWrap(false);
 
     QHBoxLayout *row = new QHBoxLayout;
     row->setSpacing(12);
@@ -92,21 +94,30 @@ bool ShopPanel::setState(const ShopState &state)
     case ShopState::ToolChangePanel:
         title = tr("Change the tool.");
         text = tr("Jog and zero work meanwhile. Zero Z for the new tool, then press Resume.");
+        if (state.doorOpen)
+            text = tr("The door holds the machine: no jog and no zero. Close the door first.");
+        else if (state.held)
+            text = tr("The machine is held: no jog and no zero. Press Resume to release it. The job still waits "
+                "then: zero Z for the new tool, and press Resume again.");
         break;
     case ShopState::WaitingPanel:
         title = state.waitingLine > 0 ? tr("The program waits for you at line %1.").arg(state.waitingLine)
             : tr("The tool change commands wait for you.");
         text = tr("Press Resume to go on. Until then the controller takes no jog and no zero.");
         if (state.mayWaitAgain) text += '\n' + tr("If the machine was held on the way here, it finishes that first and waits here again.");
-        // Above the comment, which may say that it is off
-        if (state.spindleTurns) spindle = tr("The spindle is on.");
-        else if (state.spindleMayTurn) spindle = tr("The spindle may be on.");
         if (!state.waitingComment.isEmpty()) text.prepend(state.waitingComment + "\n\n");
         break;
     case ShopState::MessagePanel:
         title = state.messageTitle;
         text = state.messageText;
         break;
+    }
+
+    // Above the text, where the comment of an M0 may say that it is off
+    if (state.panel == ShopState::WaitingPanel || state.panel == ShopState::ToolChangePanel) {
+        if (state.spindleTurns) spindle = tr("The spindle is on.");
+        else if (state.spindleReturns) spindle = tr("The spindle starts again with Resume.");
+        else if (state.spindleMayTurn) spindle = tr("The spindle may be on.");
     }
 
     const bool changed = m_panel != state.panel || m_title->text() != title || m_text->text() != text

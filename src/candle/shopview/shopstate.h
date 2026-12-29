@@ -48,10 +48,13 @@ struct ShopState
     QString errors;             // refused lines, as frmMain lists them
     bool leftRunning = false;   // by a lost connection, with the spindle on or moving
     bool doorOpen = false;      // the safety door
+    bool held = false;          // by the door, also when it is closed again, or by a hold
+    bool onlyReleases = false;  // resume lets the machine go, and the job still waits after that
     int waitingLine = 0;        // of the M0; -1 for one of the tool change commands
     QString waitingComment;     // what the program says about it
-    bool spindleTurns = false;  // during that
+    bool spindleTurns = false;  // during that, and during a tool change
     bool spindleMayTurn = false;
+    bool spindleReturns = false;    // the door switched it off, and the release switches it on again
     bool mayWaitAgain = false;  // something in front of it may be held, too
     bool changingTool = false;  // after an M6 and until resume, also during a jog
     QString messageTitle, messageText;
