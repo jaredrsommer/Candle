@@ -61,6 +61,25 @@ class MessageTest(ViewTest):
 
 
 class Cutting(MessageTest):
+    def test_the_bar_on_the_screen(self):
+        """Filled up to the percentage that is shown, without holes."""
+        lines = [f"G1 X{i % 100} Y{i // 100} F1000" for i in range(10000)]
+        lines[8500:8500] = ["M0"]
+        candle = self.view(job=self.job("G21 G90", "G0 X0 Y0 Z5", "G1 Z-1 F500", *lines), speed=1000)
+        x = self.xinput(candle)
+        x.resize(1280, 800)
+        time.sleep(1)
+        candle.click("shopMain")
+        candle.wait(lambda: candle.shop_state()["panel"] == "Waiting", 150, "the pause")
+        left, y, width, height = {n["name"]: n["rect"] for n in self.view_nodes(candle)}["shopProgress"]
+        done = candle.shop_state()["line"] / candle.shop_state()["lines"]
+        row = lambda: "".join("#" if c == 0xf0b64a else "." for c in x.screen_row(left, y + height // 2, width))
+        try:
+            candle.wait(lambda: row().rstrip(".").count("#") == len(row().rstrip(".")) > 0, 5, "the bar")
+        except AssertionError:
+            self.fail(f"{done:.0%}: {row()}")
+        self.assertAlmostEqual(row().count("#") / width, done, delta=0.02)
+
     def test_layout(self):
         candle = self.view(speed=SLOW)
         self.assertMain(candle, "Start")
@@ -85,6 +104,44 @@ class Cutting(MessageTest):
         self.assertFalse(set(CUTTING) & self.seen(candle))
         self.assertLessEqual({*SETUP, "shopRaiseZ"}, self.seen(candle))
         self.assertEnabled(candle, ["shopRaiseZ", *JOGS, *ZEROS], True)
+
+    def left(self, candle):
+        h, m, s = candle.shop_state()["remaining"].split(":")
+        return int(h) * 3600 + int(m) * 60 + int(s)
+
+    def test_the_time_left(self):
+        """It is that of the lines that are left: neither waiting nor a slow machine counts as done."""
+        candle = self.view(job=self.job("G21 G90", "G0 X0 Y0 Z0", "G1 X100 F600", "M0", "G1 X0 F600", "G1 X100 F600"), speed=10)
+        self.assertMain(candle, "Start")
+        candle.wait(lambda: 30 <= self.left(candle) <= 36, what="the time for all")
+        candle.click("shopMain")
+        self.panel(candle, "Waiting")
+        for _ in range(2):
+            self.assertTrue(20 <= self.left(candle) <= 24, self.left(candle))
+            time.sleep(4)
+        # As fast as the feed is now
+        candle.click("shopFeedMinus")
+        candle.wait(lambda: 22 <= self.left(candle) <= 27, what="the time at 90 %")
+        self.assertMain(candle, "Resume")
+        candle.click("shopMain")
+        self.finished(candle)
+
+    def test_the_time_left_with_slow_axes(self):
+        """10 steps of 10 mm, each speeding up and braking: 2 s along the slow axis, 0.6 s along another."""
+        for slow, axis, seconds in ((120, "X", 20), (121, "Y", 20), (122, "Z", 20), (122, "X", 6)):
+            with self.subTest(slow=slow, axis=axis):
+                sets = [f"{n}={10 if n == slow else 100}" for n in (120, 121, 122)] + ["110=9000", "111=9000", "112=9000"]
+                moves = [f"G1 {axis}{10 * (i % 2)} F9000" for i in range(1, 11)]
+                candle = self.view(job=self.job("G21 G90", "G0 X0 Y0 Z0", *moves),
+                                   sim_args=[a for s in sets for a in ("--set", s)])
+                self.assertMain(candle, "Start")
+                candle.wait(lambda: candle.shop_state()["remaining"], what="the time")
+                time.sleep(1)
+                self.assertAlmostEqual(self.left(candle), seconds, delta=2)
+                candle.click("shopFeedMinus")       # the classic view reckons it anew then
+                time.sleep(1.5)
+                self.assertAlmostEqual(self.left(candle), seconds, delta=2)
+            self.doCleanups()
 
     def test_an_alarm_shows_the_setup_layout(self):
         candle = self.start("small.nc", SLOW)
@@ -114,7 +171,7 @@ class Cutting(MessageTest):
 
 class Errors(MessageTest):
     def test_skip_line_and_resume(self):
-        candle = self.error()
+        candle = self.error(speed=0.5)      # or the last move is over before the hold comes
         self.held(candle)
         self.assertEqual(candle.text("shopState"), "Error")
         self.assertEqual(candle.text("shopPanelTitle"), "The controller rejected line 5.")
@@ -125,7 +182,8 @@ class Errors(MessageTest):
         time.sleep(1)
         self.assertNotIn(RESUME, self.bytes(candle))
         self.assertEqual(candle.sim({"get": "state"})["state"], "Hold:0")
-        candle.sim({"speed": SLOW})
+        candle.sim({"speed": 0.1})
+        self.assertEnabled(candle, "shopPanelSkip", True)
         candle.click("shopPanelSkip")
         self.assertMain(candle, "Pause", state="Cutting")
         self.assertFalse(candle.visible("shopPanel"))
@@ -135,6 +193,23 @@ class Errors(MessageTest):
         self.assertEqual(candle.program_lines(), file_lines(job_path("error.nc")))
         self.assertEqual(self.bytes(candle).count(RESUME), 1)
         self.assertPos(self.wpos(candle), (10, 0, 5))
+
+    def test_the_door_is_open(self):
+        """Grbl takes no release then, so there is nothing to skip with."""
+        candle = self.error(speed=0.5)
+        self.held(candle)
+        candle.sim({"door": True})
+        candle.wait(lambda: candle.text("shopState") == "Door open", what="the open door")
+        time.sleep(2.5)         # after 2 s without a hold it may be skipped
+        self.assertEnabled(candle, "shopPanelSkip", False)
+        self.assertNotIn(RESUME, self.bytes(candle))
+        self.assertEqual(candle.shop_state()["panel"], "Error")
+        candle.sim({"door": False, "speed": 10})
+        self.assertEnabled(candle, "shopPanelSkip", True, 1.5)
+        candle.click("shopPanelSkip")
+        self.finished(candle)
+        self.assertEqual(self.bytes(candle).count(RESUME), 1)
+        self.assertEqual(candle.program_lines(), file_lines(job_path("error.nc")))
 
     def test_no_fit_is_claimed_after_that(self):
         candle = self.view(speed=SLOW)
@@ -207,7 +282,7 @@ class Errors(MessageTest):
         self.screen(candle, "Cutting")
         candle.sim({"lag": 1})
         self.panel(candle, "Error", 60)
-        until = time.monotonic() + 1.8
+        until = time.monotonic() + 1.2      # after 2 s it may be skipped without a hold
         while time.monotonic() < until:
             state = candle.shop_state()
             if "skip" in state["may"]:
@@ -353,6 +428,105 @@ class ToolChange(MessageTest):
         self.assertLessEqual({*SETUP}, self.seen(candle))
         self.assertLess(self.assertStopWorks(candle), 1)
 
+    def door(self, candle, is_open):
+        candle.sim({"door": is_open})
+        state = "Door:1" if is_open else "Door:0"
+        candle.wait(lambda: candle.sim({"get": "state"})["state"] == state, what=state)
+        candle.wait(lambda: f"<{state}|" in candle.state()["statusLine"], what=f"a report of {state}")
+
+    def double_click(self, candle):
+        x = self.xinput(candle)
+        x.point("shopMain")
+        for down in True, False, True, False:
+            x.button(down)
+            time.sleep(0.05)
+
+    def releases(self, candle, spindle=""):
+        """A double click on Resume only lets the machine go. The job still waits."""
+        text = candle.text("shopPanelText")
+        self.assertNotIn("Jog and zero work", text)
+        self.assertIn("Press Resume to release it", text)
+        self.assertEqual(candle.text("shopPanelSpindle") if spindle else candle.visible("shopPanelSpindle"),
+                         spindle or False)
+        self.assertEnabled(candle, "shopMain", True)
+        sent, lines = len(self.bytes(candle)), len(candle.program_lines())
+        self.double_click(candle)
+        candle.wait(lambda: candle.sim({"get": "state"})["state"] == "Idle", what="the release")
+        self.assertEnabled(candle, [*JOGS, *ZEROS], True)
+        time.sleep(0.5)
+        self.assertEqual(self.bytes(candle)[sent:], [RESUME])
+        self.assertEqual(candle.state()["sender"], "ChangingTool")
+        self.assertEqual(candle.shop_state()["panel"], "ToolChange")
+        self.assertIn("Jog and zero work meanwhile", candle.text("shopPanelText"))
+        self.assertEqual(len(candle.program_lines()), lines)
+
+    def test_the_door_during_it(self):
+        """Resume lets the machine go first, and the new tool can still be zeroed."""
+        candle = self.start("toolchange.nc", settings={"toolChangePause": True}, **self.ACCEPT)
+        self.panel(candle, "ToolChange")
+        self.assertEnabled(candle, ["shopMain", *JOGS], True)
+        for _ in range(2):              # also opened again after the release
+            self.door(candle, True)
+            self.assertEqual(candle.text("shopState"), "Door open")
+            self.assertNotIn("Jog and zero work", candle.text("shopPanelText"))
+            self.assertIn("Close the door", candle.text("shopPanelText"))
+            self.assertEnabled(candle, ["shopMain", *JOGS, *ZEROS], False)
+            self.door(candle, False)
+            self.releases(candle)
+        self.assertEnabled(candle, "shopMain", True)
+        sent = len(self.bytes(candle))
+        candle.click("shopMain")
+        self.finished(candle)
+        self.assertNotIn(RESUME, self.bytes(candle)[sent:])
+        self.assertEqual(candle.program_lines(), file_lines(job_path("toolchange.nc")))
+
+    def test_the_door_with_the_spindle_on(self):
+        """Grbl switches it on again when it is let go."""
+        candle = self.start(self.job("G21 G90", "M3 S1001 (on)", "M6 T2", "G1 X5 F600"),
+                            settings={"toolChangePause": True}, **self.ACCEPT)
+        self.panel(candle, "ToolChange")
+        candle.wait(lambda: candle.visible("shopPanelSpindle"), what="the line about the spindle")
+        self.assertEqual(candle.text("shopPanelSpindle"), "The spindle is on.")
+        self.door(candle, True)
+        self.assertEqual(candle.sim({"get": "spindle"})["spindle"], 0)
+        self.assertEqual(candle.text("shopPanelSpindle"), "The spindle starts again with Resume.")
+        # All of it is in sight, in one line: it was cut off after "again"
+        self.xinput(candle).resize(1024, 768)
+        candle.wait(lambda: self.nodes(candle)["shopView"]["rect"][2] == 1024, what="the size")
+        width = self.nodes(candle)["shopPanelSpindle"]["rect"][2]
+        self.assertTrue(400 < width < 545, width)
+        self.door(candle, False)
+        self.releases(candle, "The spindle starts again with Resume.")
+        self.assertGreater(candle.sim({"get": "spindle"})["spindle"], 0)
+        candle.wait(lambda: candle.text("shopPanelSpindle") == "The spindle is on.", what="that it is on")
+
+    def test_the_door_during_the_commands(self):
+        """The commands of the settings are finished first. Then the job goes on, or waits."""
+        for pause in False, True:
+            with self.subTest(pause=pause):
+                candle = self.start("toolchange.nc", speed=1, settings={
+                    "toolChangePause": pause, "toolChangeUseCommands": True, "toolChangeUseCommandsConfirm": False,
+                    "toolChangeCommands": "G4 P0.01\nG1 Z9 F100\nG1 Z8\nG4 P0.01"}, **self.ACCEPT)
+                candle.wait(lambda: "G1 Z8" in candle.received(), 30, "the commands")
+                self.door(candle, True)
+                self.assertNotIn("resume", candle.shop_state()["may"])
+                self.door(candle, False)
+                self.assertEnabled(candle, "shopMain", True)
+                lines, sent = len(candle.received()), len(self.bytes(candle))
+                self.double_click(candle)
+                candle.wait(lambda: candle.sim({"get": "state"})["state"] == "Run", what="the release")
+                self.assertEqual(candle.state()["sender"], "ChangingTool")
+                self.assertEqual(self.bytes(candle)[sent:], [RESUME])
+                time.sleep(1.3)
+                self.assertNotIn("resume", candle.shop_state()["may"])      # they are not over
+                self.assertNotIn("M3 S1001 (spindle on)", candle.received()[lines:])
+                candle.sim({"speed": 20})
+                if pause:
+                    self.panel(candle, "ToolChange")
+                    self.assertEnabled(candle, "shopMain", True)
+                    candle.click("shopMain")
+                self.finished(candle)
+
     def test_the_prompt_stays_during_a_jog(self):
         candle = self.start("toolchange.nc", settings={"toolChangePause": True}, **self.ACCEPT)
         self.panel(candle, "ToolChange")
@@ -467,6 +641,32 @@ class ToolChange(MessageTest):
         candle.trigger("actViewShop")
         self.panel(candle, "ToolChange")
 
+    def test_an_m0_in_the_commands(self):
+        """It waits like one of the program, and the tool change goes on after it."""
+        for pause in True, False:
+            with self.subTest(pause=pause):
+                candle = self.start(self.job("G21 G90", "M3 S1001 (on)", "M6 T2", "G1 X5 F500"), settings={
+                    "toolChangePause": pause, "toolChangeUseCommands": True, "toolChangeUseCommandsConfirm": False,
+                    "toolChangeCommands": "M0 (take the bit out)\nG0 Z9\nM0 (put the new one in)\nG0 Z10"}, **self.ACCEPT)
+                for number, (comment, z) in enumerate((("take the bit out", 9), ("put the new one in", 10))):
+                    candle.wait(lambda: comment in candle.text("shopPanelText"), what=comment)
+                    self.assertEqual(candle.shop_state()["panel"], "Waiting")
+                    self.assertEqual(candle.text("shopPanelTitle"), "The tool change commands wait for you.")
+                    self.assertEqual(candle.text("shopPanelSpindle"), "The spindle is on.")
+                    self.assertMain(candle, "Resume", state="Waiting")
+                    self.assertEqual(self.bytes(candle).count(RESUME), number)
+                    self.assertNotIn("G1 X5 F500", candle.received())
+                    candle.click("shopMain")
+                    candle.wait(lambda: abs(self.wpos(candle)[2] - z) < 0.001, what="the move after it")
+                if pause:
+                    self.panel(candle, "ToolChange")
+                    self.assertNotIn("G1 X5 F500", candle.received())
+                    self.assertMain(candle, "Resume", state="Changing tool")
+                    candle.click("shopMain")
+                self.finished(candle)
+                self.assertPos(self.wpos(candle)[:1], (5,))
+            self.doCleanups()       # one Candle at a time
+
     def test_ended_while_it_asks(self):
         for end in {"disconnect": True}, {"alarm": 9}:
             with self.subTest(end):
@@ -528,6 +728,22 @@ class Waiting(MessageTest):
         self.assertEqual(self.bytes(candle).count(RESUME), 1)
         self.assertNotIn(HOLD, self.bytes(candle))
         self.assertEqual(candle.program_lines(), self.LINES)
+
+    def test_the_door_at_it(self):
+        """The release passes the M0, too: it says so, and what the spindle does then."""
+        lines = ["G21 G90", "M3 S1001 (on)", "M0", "G1 X9 F600"]
+        candle = self.start(self.job(*lines), 20)
+        self.panel(candle, "Waiting")
+        candle.sim({"door": True})
+        candle.wait(lambda: candle.text("shopState") == "Door open", what="the open door")
+        self.assertNotIn("resume", candle.shop_state()["may"])
+        candle.sim({"door": False})
+        self.panel(candle, "Waiting")
+        self.assertEqual(candle.text("shopPanelSpindle"), "The spindle starts again with Resume.")
+        self.assertMain(candle, "Resume")
+        candle.click("shopMain")
+        self.finished(candle)
+        self.assertEqual(self.bytes(candle).count(RESUME), 1)
 
     def test_a_pause_is_not_that(self):
         candle = self.start(self.job(*self.LINES), SLOW)
@@ -725,9 +941,16 @@ class Waiting(MessageTest):
                 self.panel(candle, "Waiting")
                 self.assertMain(candle, "Resume", state="Waiting")
                 self.assertEqual(candle.sim({"get": "spindle"})["spindle"] > 0, there)
-                text = candle.text("shopPanelText").split("\n")
-                self.assertEqual("The spindle is on." in text, there, text)
-                self.assertEqual("spindle" in " ".join(text), there, text)
+                self.assertEqual("shopPanelSpindle" in self.seen(candle), there)
+                self.assertNotIn("spindle", candle.text("shopPanelText"))
+                if there:
+                    self.assertEqual(candle.text("shopPanelSpindle"), "The spindle is on.")
+                    # Above what the program says, which may be wrong about it
+                    rects = {n["name"]: n["rect"] for n in self.view_nodes(candle)}
+                    title, spindle, text = (rects[f"shopPanel{n}"] for n in ("Title", "Spindle", "Text"))
+                    self.assertLessEqual(title[1] + title[3], spindle[1])
+                    self.assertLessEqual(spindle[1] + spindle[3], text[1])
+                    self.assertIn("look at it", candle.text("shopPanelText"))
                 candle.click("shopMain")
                 self.finished(candle)
             self.doCleanups()       # one Candle at a time
@@ -854,6 +1077,52 @@ class Waiting(MessageTest):
         candle = self.waiting()
         self.assertLess(self.assertStopWorks(candle), 1)
         self.assertNewJobRuns(candle)
+
+
+class SameLines(MessageTest):
+    """Both views send the same lines of a program, whatever happens on the way."""
+
+    CASES = {
+        "small.nc": {}, "g55.nc": {}, "outside.nc": {}, "error.nc": {}, "toolchange.nc": {},
+        "M6 accepted, with a pause": {"job": "toolchange.nc", "settings": {"toolChangePause": True},
+                                      "sim_args": ("--accept-m6",)},
+        "M6 accepted, with commands": {"job": "toolchange.nc", "sim_args": ("--accept-m6",), "settings": {
+            "toolChangePause": False, "toolChangeUseCommands": True, "toolChangeUseCommandsConfirm": False,
+            "toolChangeCommands": "G0 Z9"}},
+    }
+
+    def lines(self, shop, name, job=None, **options):
+        candle = self.candle(shop=shop, active=False, job=job or name, speed=20, **options)
+        candle.wait(lambda: candle.enabled("shopMain" if shop else "cmdFileSend"), what="the button")
+        candle.click("shopMain" if shop else "cmdFileSend")
+        candle.wait(lambda: candle.state()["sender"] != "Stopped", what="the job")
+        deadline = time.monotonic() + 60
+        # After an alarm the classic view goes on waiting for answers
+        while not {candle.state()["sender"], candle.sim({"get": "state"})["state"]} & {"Stopped", "Alarm"} \
+                and time.monotonic() < deadline:
+            if shop:
+                if candle.visible("shopPanelSkip") and candle.enabled("shopPanelSkip"):
+                    candle.click("shopPanelSkip")
+                elif candle.shop_state()["panel"] == "ToolChange" and candle.enabled("shopMain"):
+                    candle.click("shopMain")
+            elif candle.message_boxes():
+                box = candle.message_boxes()[0]
+                candle.dismiss("Ignore" if "Error" in box["text"] else None)
+            elif candle.state()["sender"] == "ChangingTool" and options.get("settings", {}).get("toolChangePause") \
+                    and candle.enabled("cmdFilePause"):
+                candle.click("cmdFilePause")
+            time.sleep(0.1)
+        self.assertLess(time.monotonic(), deadline)
+        return candle.program_lines(also=("G0 Z9",))
+
+    def test_each_job(self):
+        for name, options in self.CASES.items():
+            with self.subTest(name):
+                classic, shop = (self.lines(view, name, **options) for view in (False, True))
+                whole = file_lines(job_path(options.get("job", name)))
+                self.assertEqual(shop, classic)
+                self.assertEqual(shop, whole)
+            self.doCleanups()       # one Candle at a time
 
 
 class JobDone(MessageTest):

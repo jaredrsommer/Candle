@@ -18,7 +18,9 @@
 #include <QScriptEngine>
 #include <QGroupBox>
 #include <QPalette>
+#include <atomic>
 #include <exception>
+#include <memory>
 #include <QFuture>
 
 #include "parser/gcodeviewparse.h"
@@ -507,9 +509,21 @@ private:
     QVector3D m_fittedLow, m_fittedHigh;            // what was fitted last
     QSize m_fittedSize;
 
+    // What updateParserInBackground() makes. Until it is done only its thread uses it
+    struct ToolpathUpdate {
+        std::atomic<bool> cancelled { false };
+        GCodeTableModel *model;
+        GcodeDrawer *drawer;
+        GcodeViewParse parser;
+        QVector<int> lines;                             // of the rows of the model
+        QVector<QPair<int, QList<QByteArray>>> args;    // and what those that had none are made of
+    };
+    std::shared_ptr<ToolpathUpdate> m_toolpathUpdate;   // until it is put in place
+
     // Futures
     QFuture<void> m_updateParserFuture;
     QFuture<void> m_updateProgramEstimatedTimeFuture;
+    std::shared_ptr<std::atomic<bool>> m_estimateCancelled;   // of the one that runs
 
     // Initialization
     void initVariables();
@@ -544,6 +558,9 @@ private:
     // Parser
     void updateParser();
     void updateParserInBackground();
+    void publishToolpath(const std::shared_ptr<ToolpathUpdate> &update);
+    bool isToolpathUpdating() const;
+    void finishParserUpdate();
     void ensureParserUpdateNotRunning();
     void storeParserState();
     void restoreParserState();
@@ -554,7 +571,7 @@ private:
     void loadFile(QString fileName);
     void loadFile(const QList<QString> &data);
     // Line-addressed view of the program text: either spans into a
-    // memory-mapped file (offsets/lengths) or an already decoded list.
+    // file kept in memory (offsets/lengths) or an already decoded list.
     struct LoadSource {
         QSharedPointer<ProgramSource> map;  // when set, lines are file spans
         QVector<int> offsets;
@@ -603,7 +620,7 @@ private:
     bool dataIsFloating(QString data);
     bool dataIsEnd(QString data);
     bool dataIsReset(QString data);
-    void updateProgramEstimatedTime(const QVector<LineSegment> &lines);
+    void updateProgramEstimatedTime(const QVector<LineSegment> &lines, bool onlyShop = false);
     void ensureProgramEstimatedTimeUpdateNotRunning();
     QVector<LineSegment> subdivideSegment(LineSegment &segment);
     void jogStep();

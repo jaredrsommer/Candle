@@ -372,6 +372,7 @@ QJsonObject AutomationTools::shopStateObject() const
     state["zeroInReach"] = s.zeroInReach;
     state["stale"] = s.stale;
     state["loading"] = s.loading;
+    state["leftRunning"] = s.leftRunning;
     state["jogStep"] = s.jogStep;
     state["jogSpeed"] = s.jogSpeed;
     state["hasProgram"] = s.hasProgram;
@@ -382,7 +383,7 @@ QJsonObject AutomationTools::shopStateObject() const
     state["line"] = s.line;
     state["lines"] = s.lines;
     state["elapsed"] = s.elapsed.toString("hh:mm:ss");
-    state["remaining"] = s.remaining.toString("hh:mm:ss");
+    state["remaining"] = s.remaining < 0 ? QString() : QTime(0, 0).addSecs(s.remaining).toString("hh:mm:ss");
     static const char *const panels[] = { "", "Alarm", "Error", "ToolCommands", "Waiting", "ToolChange", "Message" };
     state["panel"] = panels[s.panel];
     state["job"] = s.job;

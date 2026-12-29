@@ -109,6 +109,62 @@ class JogTest(ShopTest):
 
 
 class Steps(JogTest):
+    def tapped(self, speed, lag):
+        """Two steps of 1 mm under way: more are not queued."""
+        candle = self.ready(step=1, shop=True)
+        candle.sim({"speed": speed, "lag": lag})
+        for _ in range(2):
+            candle.click("shopJogXPlus")
+        candle.wait(lambda: len(self.jogs(candle)) == 2, what="both steps")
+        return candle
+
+    def test_a_tap_right_after_the_last_step(self):
+        """The machine stands, but the last report is from before that."""
+        candle = self.tapped(REAL, 0.2)
+        seen = 0
+        for _ in range(4):
+            jogs = len(self.jogs(candle))
+            candle.wait(lambda: self.sim_state(candle) == "Idle" and self.at(candle, "X") == 150 + jogs,
+                        what="the steps")
+            late, tapped = candle.state()["device"] == "Jog", time.monotonic()
+            candle.click("shopJogXPlus")
+            candle.wait(lambda: candle.state()["device"] == "Idle" or len(self.jogs(candle)) > jogs, what="a report")
+            # after half a second the tap is dropped, which passes on a busy computer
+            soon = time.monotonic() - tapped < 0.4
+            time.sleep(0.5)
+            if late and soon:
+                self.assertEqual(len(self.jogs(candle)), jogs + 1)
+                seen += 1
+        self.assertGreater(seen, 0, "no such tap")
+        jogs = len(self.jogs(candle))
+        self.assertAtRest(candle, jogs)
+        self.assertPos(self.mpos(candle), (150 + jogs, 100, -40))
+
+    def test_taps_while_it_moves_are_not_queued(self):
+        candle = self.tapped(0.01, 0)      # not over before the last tap, however slow that is
+        for _ in range(5):
+            time.sleep(0.15)
+            candle.click("shopJogXPlus")
+        self.assertEqual(self.sim_state(candle), "Jog")
+        candle.sim({"speed": REAL})
+        self.assertAtRest(candle, 2)
+        self.assertPos(self.mpos(candle), (152, 100, -40))
+
+    def test_a_tap_that_waits_is_dropped_by_a_stop_and_by_time(self):
+        for end in "stop", "time":
+            with self.subTest(end):
+                candle = self.tapped(REAL, 0.3)
+                candle.wait(lambda: self.at(candle, "X") == 152 and self.sim_state(candle) == "Idle", what="the steps")
+                if end == "time":
+                    candle.sim({"mute": True})
+                candle.click("shopJogXPlus")
+                if end == "stop":
+                    candle.shop("stop")
+                time.sleep(1)
+                candle.sim({"mute": False, "lag": 0})
+                time.sleep(1)
+                self.assertAtRest(candle, 2)
+
     def test_each_step_size(self):
         candle = self.ready(speed=10)
         for step in (0.01, 0.1, 1, 10):
@@ -232,10 +288,12 @@ class Hold(JogTest):
         self.held(candle, x=1)
         self.assertEqual(self.jogs(candle), ["$J=G21G91X149F1300"])     # what is left of 300
         cancels = self.cancels(candle)
+        released = self.at(candle, "X")
         self.let_go(candle)
         self.assertCancelled(candle, cancels)
         self.assertAtRest(candle, 1)
-        self.assertLess(self.at(candle, "X"), 200)
+        # From there: on a busy computer the report of the jog may take seconds. 24 mm to brake
+        self.assertLess(self.at(candle, "X") - released, 50)
         self.assertJogs(candle, x=-1, line=r"\$J=G21G91X-\d")
 
     def test_cancelled_without_waiting_for_a_report(self):

@@ -73,6 +73,8 @@ public:
     bool askToolCommands();
     void setErrors(const QString &text);        // more of them, while askError() waits
     void jobDone(const QTime &elapsed);
+    // When each line of the program is done, in minutes from its start. Empty: not known
+    void setLineTimes(const QVector<float> &times);
     void showMessage(const QString &title, const QString &text);
     // Candle has to see a job and a stop through. If it may not close, that is said
     bool mayClose();
@@ -115,6 +117,9 @@ public slots:
     // alone. A new jogStart(), a stop, an alarm and deactivation end a goToXY0()
     void jogStart(QVector3D direction);
     void jogEnd();
+    // Right after the jogEnd() of a button that was clicked. A step whose press came too soon
+    // after the one before it is sent if the next report says that the machine stands
+    void jogTapped();
     void setStep(double mm);                    // 0 = Hold; counts from the next press
     void setJogSpeed(int index);                // 0 slow, 1 medium, 2 fast; the same
 
@@ -239,7 +244,14 @@ private:
     bool maySkip() const;
     void released();
     bool isJustReleased() const;
+    static const int TOOLCOMMANDS = -1;         // no line of the program
+    bool isDoorOpen() const;
+    bool isAtDoor() const;
+    bool onlyReleases() const;
+    bool isToolCommandPending() const;
     int waitingLine() const;
+    int timeLeft(int line) const;
+    void askForTimes();
     void announce();
     bool isAnnounced() const;
     QString waitingComment(int line) const;
@@ -328,8 +340,14 @@ private:
     bool m_settled = true;
     qint64 m_resetTime;
     qint64 m_readyTime;
+    bool m_leftRunning = false;                 // when the connection was lost
+    bool m_resetDue = false;                    // by frmMain, a second after it connected
     Request m_request = NoRequest;
     qint64 m_requestTime = 0;                   // when it had to reset first
+
+    QVector<float> m_lineTimes;
+    QVector<float> m_timeSettings;              // that these depend on
+    qint64 m_timesAsked = 0;
 
     // Jogging
     double m_step = 1;
@@ -338,6 +356,9 @@ private:
     double m_jogStep = 0;                       // the step and
     double m_jogFeed = 0;                       // the speed there were then
     bool m_jogWaiting = false;                  // pressed, and nothing sent yet
+    bool m_letGo = false;                       // while it waited
+    bool m_tapped = false;                      // so it waits for one report, let go or not
+    qint64 m_tapTime = 0;
     bool m_holding = false;                     // a Hold jog was sent and not let go
     int m_jogs = 0;                             // sent since the machine was at rest
     QVector3D m_jogTarget;                      // where these end

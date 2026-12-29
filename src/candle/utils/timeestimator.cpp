@@ -58,6 +58,7 @@ TimeEstimator::TimeEstimator(const QVector<LineSegment> &segments, const QList<f
  */
 void TimeEstimator::reset()
 {
+    m_lineTimes.clear();
     m_currentTime = 0;
     m_currentIndex = 0;
     m_bufferIndex = 0;
@@ -148,6 +149,9 @@ bool TimeEstimator::advance()
             }
         }
 
+        // Lines without a move are done with the one before them
+        while (m_lineTimes.count() <= segment.getLineNumber()) m_lineTimes.append(m_currentTime);
+
         // Update time with dwell
         if (!qIsNull(segment.getDwell()) && (segment.getLineNumber() != m_previousLineNumber)) {
             m_previousLineNumber = segment.getLineNumber();
@@ -164,6 +168,7 @@ bool TimeEstimator::advance()
         if (!qIsNaN(t) && !qIsInf(t)) {
             m_currentTime += t;
         }
+        if (!m_lineTimes.isEmpty()) m_lineTimes.last() = m_currentTime;
 
         // Next entry velocity is current exit velocity
         m_currentVelocity = exitVelocity;

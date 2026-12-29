@@ -15,7 +15,8 @@ from harness import shortcuts
 
 # X key codes of the evdev layout Xvfb uses
 KEYS = {"KP_2": 88, "KP_4": 83, "KP_5": 84, "KP_6": 85, "KP_8": 80, "Num_Lock": 77,
-        "Shift": 50, "Tab": 23, "space": 65, "Escape": 9, "Return": 36, "KP_Enter": 104, "F9": 75}
+        "Shift": 50, "Tab": 23, "space": 65, "Escape": 9, "Return": 36, "KP_Enter": 104, "F9": 75,
+        "Insert": 118}
 
 
 KEYPAD = 0x20000000     # Qt::KeypadModifier
@@ -45,6 +46,13 @@ class _Attributes(ctypes.Structure):
         ("override_redirect", ctypes.c_int), ("screen", ctypes.c_void_p)]
 
 
+class _SizeHints(ctypes.Structure):
+    _fields_ = [("flags", ctypes.c_long)] + [(name, ctypes.c_int) for name in (
+        "x", "y", "width", "height", "min_width", "min_height", "max_width", "max_height", "width_inc",
+        "height_inc", "min_aspect_x", "min_aspect_y", "max_aspect_x", "max_aspect_y", "base_width",
+        "base_height", "win_gravity")]
+
+
 class XInput:
     def __init__(self, candle):
         self.candle = candle
@@ -53,6 +61,8 @@ class XInput:
         self.x.XOpenDisplay.restype = ctypes.c_void_p
         self.x.XDefaultRootWindow.restype = ctypes.c_ulong
         self.x.XCreateSimpleWindow.restype = ctypes.c_ulong
+        self.x.XGetImage.restype = ctypes.c_void_p
+        self.x.XGetPixel.restype = ctypes.c_ulong
         self.display = ctypes.c_void_p(self.x.XOpenDisplay(candle._display.encode()))
         if not self.display:
             raise RuntimeError(f"cannot open display {candle._display}")
@@ -101,6 +111,15 @@ class XInput:
         self.x.XFree(children)
         return found
 
+    def screen_row(self, x, y, width):
+        """What the screen really shows there, as 0xrrggbb. Candle's own picture of itself is
+        painted anew for it."""
+        image = ctypes.c_void_p(self.x.XGetImage(self.display, self.root, x, y, width, 1,
+                                                 ctypes.c_ulong(0xffffffff), 2))    # ZPixmap
+        row = [self.x.XGetPixel(image, i, 0) & 0xffffff for i in range(width)]
+        self.x.XDestroyImage(image)
+        return row
+
     def focus(self):
         """Give the keyboard to Candle's main window."""
         self.window = self.window or self._main_window()[0]
@@ -125,6 +144,13 @@ class XInput:
         window, _, _ = self._main_window()
         self.x.XMoveResizeWindow(self.display, ctypes.c_ulong(window), 0, 0, width, height)
         self._sync()
+
+    def smallest(self):
+        """The size the main window asks the window manager not to go below."""
+        hints, supplied = _SizeHints(), ctypes.c_long()
+        self.x.XGetWMNormalHints(self.display, ctypes.c_ulong(self._main_window()[0]),
+                                 ctypes.byref(hints), ctypes.byref(supplied))
+        return hints.min_width, hints.min_height
 
     def click(self, name):
         """A real click: goes to whatever is on top there."""

@@ -13,6 +13,8 @@ class QGridLayout;
 class QLabel;
 class QProgressBar;
 class QPushButton;
+class QSpacerItem;
+class QVBoxLayout;
 class ShopController;
 class ShopPanel;
 
@@ -54,7 +56,8 @@ private slots:
     void onMainClicked();
 
 private:
-    enum MainAction { NoAction, HomeAction, StartAction, StartAnywayAction, PauseAction, ResumeAction, GoOnAction };
+    enum MainAction { NoAction, HomeAction, StartAction, StartAnywayAction, PauseAction, ResumeAction, GoOnAction,
+        ReleaseAction };
 
     QWidget *createHeader();
     QWidget *createLeft();
@@ -84,6 +87,7 @@ private:
     QWidget *m_axes[3];
     QLabel *m_work[3];
     QWidget *m_setup, *m_cutting;       // one of them, below the axes
+    QSpacerItem *m_gaps[3];             // in m_setup, around the buttons of the zero and the jog pad
     QLabel *m_bigPercent, *m_timeLeft, *m_line;
     QPushButton *m_zero[3], *m_zeroXY, *m_goXY;
     QList<QPushButton*> m_jog;
@@ -95,6 +99,7 @@ private:
     QLabel *m_feed, *m_spindle;
     QPushButton *m_feedMinus, *m_feedPlus, *m_spindleMinus, *m_spindlePlus;
 
+    QVBoxLayout *m_footer;
     QLabel *m_percent, *m_time;
     QProgressBar *m_progress;
     QPushButton *m_open, *m_main, *m_unlock, *m_raiseZ, *m_stop;

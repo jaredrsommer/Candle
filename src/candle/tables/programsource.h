@@ -8,13 +8,15 @@
 #include <QString>
 #include <QVector>
 
-#include "utils/filemap.h"
-
 class QTextCodec;
 
 /**
- * Backing store for lazily loaded G-code programs: the program text stays in
- * the (memory-mapped) source file and single lines are materialized on demand.
+ * Backing store for lazily loaded G-code programs: the bytes of the file are
+ * kept as they are and single lines are materialized on demand.
+ *
+ * It is a copy and not a mapping of the file: the lines are read during the
+ * job, and reading a mapped file that is gone by then (a USB stick that was
+ * pulled) ends the program.
  *
  * The codec is pinned at open() time to the same one QTextStream would have
  * used while reading the file, so line text decoded here is byte-identical to
@@ -29,11 +31,16 @@ public:
     ProgramSource(const ProgramSource &) = delete;
     ProgramSource &operator=(const ProgramSource &) = delete;
 
-    bool open(const QString &fileName, QString *error = nullptr);
+    /**
+     * Reads the whole file. Refuses files that cannot back a lazy load (empty,
+     * UTF-16, size beyond addressable int range). unreadable tells whether the
+     * file could not be read to its end, so that nothing else can load it either.
+     */
+    bool open(const QString &fileName, QString *error = nullptr, bool *unreadable = nullptr);
     void close();
 
-    bool isOpen() const { return m_map.isOpen(); }
-    qint64 size() const { return m_map.size(); }
+    bool isOpen() const { return !m_data.isEmpty(); }
+    int size() const { return m_data.size(); }
     QTextCodec *codec() const { return m_codec; }
 
     // Non-owning view of raw line bytes; valid while the source stays open.
@@ -44,15 +51,13 @@ public:
     QString lineText(int offset, int length) const;
 
     /**
-     * Byte-scan the file recording start offset and length of every line
+     * Byte-scan the text recording start offset and length of every line
      * ('\n' terminated; the terminator is not part of the recorded length).
-     * Refuses files that cannot back a lazy load (empty, UTF-16, size beyond
-     * addressable int range).
      */
-    static bool scanLines(const QString &fileName, QVector<int> &offsets, QVector<int> &lengths, QString *error = nullptr);
+    void scanLines(QVector<int> &offsets, QVector<int> &lengths) const;
 
 private:
-    FileMap m_map;
+    QByteArray m_data;
     QTextCodec *m_codec;
     int m_startOffset; // First line offset after a skipped BOM.
 };

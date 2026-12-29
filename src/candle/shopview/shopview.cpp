@@ -35,6 +35,7 @@ const QColor BACKGROUND(0x20, 0x27, 0x2d);
 
 const int WIDE = 1280;              // below this the left column is narrower
 const int HIGH = 800;               // and below this its rows are lower
+const int LOW = 768;                // and below this everything around the jog buttons
 const int CONSOLEWIDTH = 520;
 const int GAP = 8;
 
@@ -47,9 +48,9 @@ QString position(double mm)
     return text.replace('-', MINUS);
 }
 
-QString duration(const QTime &time)
+QString duration(int seconds)
 {
-    const int minutes = qRound(QTime(0, 0).secsTo(time) / 60.0);
+    const int minutes = qRound(seconds / 60.0);
     if (minutes < 1) return ShopView::tr("under 1 min");
     if (minutes < 60) return ShopView::tr("%1 min").arg(minutes);
     return ShopView::tr("%1 h %2 min").arg(minutes / 60).arg(minutes % 60, 2, 10, QChar('0'));
@@ -173,6 +174,7 @@ void ShopView::setController(ShopController *controller)
         direction[i / 2] = i % 2 ? -1 : 1;
         connect(m_jog.at(i), &QPushButton::pressed, controller, [=] { controller->jogStart(direction); });
         connect(static_cast<JogButton*>(m_jog.at(i)), &JogButton::ended, controller, &ShopController::jogEnd);
+        connect(m_jog.at(i), &QPushButton::clicked, controller, &ShopController::jogTapped);
     }
 
     for (int i = 0; i < 5; i++)
@@ -354,12 +356,13 @@ QWidget *ShopView::createSetup()
     plain(two, 8);
     two->addWidget(m_zeroXY);
     two->addWidget(m_goXY);
-    column->addSpacing(12);
+    for (QSpacerItem *&gap : m_gaps) gap = new QSpacerItem(0, 0);
+    column->addSpacerItem(m_gaps[0]);
     column->addLayout(two);
 
-    column->addSpacing(12);
+    column->addSpacerItem(m_gaps[1]);
     column->addLayout(createJogPad(), 1);
-    column->addSpacing(12);
+    column->addSpacerItem(m_gaps[2]);
 
     const QString stepTexts[] = { "0.01", "0.1", "1", "10", tr("Hold") };
     m_steps = new QButtonGroup(this);
@@ -464,7 +467,7 @@ QWidget *ShopView::createFooter()
     progress->addWidget(m_progress, 1);
     progress->addWidget(m_time);
 
-    const int height = 66;
+    const int height = 66;              // see placeColumns()
     m_open = button<QPushButton>("shopOpen", tr("Open file"), height, 150);
     m_main = button<MachineButton>("shopMain", QString(), height);
     m_unlock = button<MachineButton>("shopUnlock", tr("Unlock without homing"), height, 230);
@@ -484,8 +487,7 @@ QWidget *ShopView::createFooter()
     buttons->addWidget(m_stop);
 
     QVBoxLayout *column = new QVBoxLayout(footer);
-    column->setContentsMargins(20, 16, 20, 16);
-    column->setSpacing(12);
+    m_footer = column;
     column->addLayout(progress);
     column->addLayout(buttons);
     return footer;
@@ -605,9 +607,10 @@ void ShopView::showMain(const ShopState &state)
         if (state.changingTool) text = tr("Changing tool");
         if (state.panel == ShopState::ErrorPanel) text = tr("Error");
         if (state.waitingLine) text = tr("Waiting");
+        if (state.doorOpen) text = tr("Door open");
         main = tr("Resume");
         // A press that began before the M0 was announced does not pass it
-        m_action = state.waitingLine ? GoOnAction : ResumeAction;
+        m_action = state.waitingLine ? GoOnAction : state.onlyReleases ? ReleaseAction : ResumeAction;
         enabled = state.mayResume;
         break;
     }
@@ -632,9 +635,11 @@ void ShopView::showNotice(const ShopState &state)
 {
     QStringList texts;
     if (state.stale) texts << tr("The machine does not answer. What is shown here may be old.");
+    if (state.leftRunning) texts << tr("The connection was lost while the machine worked. It may go on, and "
+        "the spindle may still turn: use the switch of the machine.");
     if (!state.notice.isEmpty()) texts << state.notice;
 
-    mark(m_notice, "fault", state.stale);
+    mark(m_notice, "fault", state.stale || state.leftRunning);
     setText(m_notice, texts.join('\n'));
     m_notice->setVisible(!texts.isEmpty());
 }
@@ -644,13 +649,21 @@ void ShopView::showProgress(const ShopState &state)
     const double done = state.lines > 0 ? double(state.line) / state.lines : 0;
 
     setText(m_percent, QString("%1%").arg(int(done * 100)));
-    m_progress->setValue(int(done * PROGRESSSTEPS));
+    const int step = int(done * PROGRESSSTEPS);
+    if (m_progress->value() != step) {
+        // It paints itself at once, of which only parts reached the screen in a long job
+        m_progress->setValue(step);
+        m_progress->update();
+    }
     setText(m_bigPercent, m_percent->text());
-    setText(m_timeLeft, tr("%1 left").arg(duration(state.remaining)));
+    const int elapsed = QTime(0, 0).secsTo(state.elapsed);
+    const bool known = state.remaining >= 0;
+    setText(m_timeLeft, known ? tr("%1 left").arg(duration(state.remaining)) : QString());
     setText(m_line, tr("Line %1 of %2").arg(QLocale().toString(state.line), QLocale().toString(state.lines)));
     if (!state.hasProgram) setText(m_time, QString());
-    else if (state.line == 0) setText(m_time, tr("About %1").arg(duration(state.remaining)));
-    else setText(m_time, tr("%1 done, %2 left").arg(duration(state.elapsed), duration(state.remaining)));
+    else if (state.line == 0) setText(m_time, known ? tr("About %1").arg(duration(state.remaining)) : QString());
+    else if (known) setText(m_time, tr("%1 done, %2 left").arg(duration(elapsed), duration(state.remaining)));
+    else setText(m_time, tr("%1 done").arg(duration(elapsed)));
 }
 
 void ShopView::onMainClicked()
@@ -664,7 +677,8 @@ void ShopView::onMainClicked()
     case StartAnywayAction: m_controller->start(); break;
     case PauseAction: m_controller->pause(); break;
     case ResumeAction:
-    case GoOnAction: m_controller->resume(); break;
+    case GoOnAction:
+    case ReleaseAction: m_controller->resume(); break;
     case NoAction: break;
     }
 }
@@ -675,14 +689,23 @@ void ShopView::onMainClicked()
 
 void ShopView::placeColumns()
 {
-    const bool wide = width() >= WIDE, high = height() >= HIGH;
+    const bool wide = width() >= WIDE, high = height() >= HIGH, low = height() < LOW;
 
     m_grid->setColumnMinimumWidth(0, wide ? 500 : 420);
     layout()->itemAt(1)->widget()->setFixedWidth(wide ? 500 : 420);
     for (int i = 0; i < 3; i++) {
-        m_axes[i]->setFixedHeight(high ? 78 : 64);
+        m_axes[i]->setFixedHeight(high ? 78 : low ? 54 : 64);
+        m_zero[i]->setFixedHeight(low ? 46 : 52);
         mark(m_work[i], "small", !wide || !high);
     }
+    foreach (QPushButton *button, QList<QPushButton*>() << m_zeroXY << m_goXY) button->setFixedHeight(low ? 44 : 48);
+    for (QSpacerItem *gap : m_gaps) gap->changeSize(0, low ? 8 : 12, QSizePolicy::Minimum, QSizePolicy::Fixed);
+    m_setup->layout()->invalidate();
+
+    foreach (QPushButton *button, QList<QPushButton*>() << m_open << m_main << m_unlock << m_raiseZ << m_stop)
+        button->setFixedHeight(low ? 58 : 66);
+    m_footer->setContentsMargins(20, low ? 10 : 16, 20, low ? 10 : 16);
+    m_footer->setSpacing(low ? 8 : 12);
 }
 
 // The panel is above the 3D view, and the console below the panel: that shows what the

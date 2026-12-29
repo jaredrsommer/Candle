@@ -158,10 +158,13 @@ bool ShopController::mayClose()
 bool ShopController::maySkip() const
 {
     if (!m_active || isStale() || stopping() || m_questions.current() != ShopQuestions::Error) return false;
+    // Nor while the door is open
+    if (isDoorOpen() || m_deviceState == frmMain::DeviceDoor3) return false;
 
     // Grbl takes no "~" while the machine brakes. In check mode it takes no hold. And without
     // one for long, it was released by something else
     return m_deviceState == frmMain::DeviceHold0 || m_deviceState == frmMain::DeviceCheck
+        || m_deviceState == frmMain::DeviceDoor0
         || (m_clock.elapsed() - m_errorTime >= NOHOLDTIME
             && m_deviceState != frmMain::DeviceHold1 && m_deviceState != frmMain::DeviceUnknown);
 }
@@ -177,7 +180,10 @@ int ShopController::waitingLine() const
             || m_main->m_senderState == frmMain::SenderStopped || m_main->m_commands.isEmpty()) return 0;
 
     const CommandAttributes &first = m_main->m_commands.first();
-    return first.tableIndex > -1 && codeOf(first.command).contains(stop) ? first.tableIndex + 1 : 0;
+    if (!codeOf(first.command).contains(stop)) return 0;
+    if (first.tableIndex > -1) return first.tableIndex + 1;
+    // Of the tool change commands of the settings
+    return m_main->m_senderState == frmMain::SenderChangingTool ? TOOLCOMMANDS : 0;
 }
 
 // For every report
@@ -202,8 +208,8 @@ QString ShopController::waitingComment(int line) const
         return m_main->m_currentModel->data(m_main->m_currentModel->index(row, 1)).toString();
     };
 
-    QStringList comments(commentOf(text(line - 1)));
-    if (comments.first().isEmpty()) {
+    QStringList comments(commentOf(line == TOOLCOMMANDS ? m_main->m_commands.first().command : text(line - 1)));
+    if (comments.first().isEmpty() && line > 0) {
         comments.clear();
         for (int row = line - 2; row >= 0 && comments.count() <= COMMENTLINES; row--) {
             // Of a nested one, Grbl still sees the last bracket

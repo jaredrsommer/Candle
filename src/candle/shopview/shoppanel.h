@@ -37,7 +37,7 @@ private:
     void showErrors(const ShopState &state, QString &title, QString &text);
 
     ShopState::Panel m_panel = ShopState::NoPanel;
-    QLabel *m_title, *m_text;
+    QLabel *m_title, *m_spindle, *m_text;
     QPushButton *m_console, *m_skip, *m_stop, *m_home, *m_unlock, *m_send, *m_dontSend, *m_close;
 };
 

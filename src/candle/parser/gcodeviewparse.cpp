@@ -99,6 +99,30 @@ void GcodeViewParse::reset()
     m_modelMinLineLength = qQNaN();
 }
 
+void GcodeViewParse::releaseSegments()
+{
+    *m_lineSegments = QVector<LineSegment>();
+    *m_lineSegmentStarts = QVector<int>();
+    m_arcExtremes = QVector<ArcExtreme>();
+    m_complete = false;
+    m_revision++;
+}
+
+void GcodeViewParse::take(GcodeViewParse &other)
+{
+    qSwap(m_lineSegments, other.m_lineSegments);
+    qSwap(m_lineSegmentStarts, other.m_lineSegmentStarts);
+    qSwap(m_viewLowerBounds, other.m_viewLowerBounds);
+    qSwap(m_viewUpperBounds, other.m_viewUpperBounds);
+    qSwap(m_modelLowerBounds, other.m_modelLowerBounds);
+    qSwap(m_modelUpperBounds, other.m_modelUpperBounds);
+    qSwap(m_modelMinLineLength, other.m_modelMinLineLength);
+    qSwap(m_notes, other.m_notes);
+    qSwap(m_arcExtremes, other.m_arcExtremes);
+    qSwap(m_complete, other.m_complete);
+    m_revision++;
+}
+
 double GcodeViewParse::getModelMinLineLength() const
 {
     return m_modelMinLineLength;

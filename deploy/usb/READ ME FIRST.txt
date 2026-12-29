@@ -12,9 +12,12 @@ HOW TO START
 1. Copy the whole CandleShop folder to C:\CandleShop
 2. Close the old Candle. Only one program at a time can use the USB port.
 3. Open C:\CandleShop and double-click candle.exe
-4. Open Settings, pick the port, set the speed to 115200.
-5. For the dark screen, open the View menu and click "Shop view".
-   "Classic view" at the top right takes you back.
+4. The dark screen opens. Click "Classic view" at the top right.
+   Open the Service menu and click "Settings". Pick the port, set
+   "Baud" (the speed) to 115200 and click OK.
+5. To go back to the dark screen, open the View menu and click
+   "Shop view".
+6. Copy your .nc files to the PC. Don't run them from the USB stick.
 
 FIRST TIME ON THE ROUTER
 - Keep the spindle off and the bit well above the table.
@@ -23,7 +26,27 @@ FIRST TIME ON THE ROUTER
   router moves the way the button says. With the step set to Hold,
   it must stop when you let go.
 - Press Stop while it is moving. It must stop.
+- After Home, the outline on the screen must match the real table,
+  with the bit in the right corner. If not, don't trust "Fits".
 - Run a small file up in the air before you cut anything.
+
+STOPPING
+- Stop works through the USB cable. If the screen says "No answer"
+  or Candle closes, use the router's power switch.
+- With the step set to Hold, a pulled cable doesn't stop the router.
+  It can run on to the end of its travel.
+
+GOOD TO KNOW
+- "Fits" is only about the file. It doesn't cover the start and end
+  commands from Candle's settings.
+- If you click "Unlock without homing" and want to home after all,
+  click "Classic view" and home there.
+- Don't switch views while Candle asks you something. Use the dark
+  screen for files with a pause (M0).
+- If a file stops with error 1 or 2 at a line that is only a comment,
+  with brackets inside brackets, only the comment is lost. "Skip line
+  and resume" is fine there.
+- Use only the plugins that came with this copy.
 
 IF WINDOWS SHOWS A BLUE "Windows protected your PC" BOX
 That is because this program isn't signed. Click "More info",

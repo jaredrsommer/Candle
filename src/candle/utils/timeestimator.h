@@ -22,6 +22,8 @@ public:
     bool advance();
     float time() const;
     int progress() const;
+    // When each line of the program is done, in minutes from the start
+    const QVector<float> &lineTimes() const { return m_lineTimes; }
 
     float calculateTime(std::function<bool()> isCancelled = nullptr);
 
@@ -47,6 +49,7 @@ private:
     QList<int> m_maxRates = {1000, 1000, 1000, 1000};
     QList<int> m_accelerations = {400 * 3600, 400 * 3600, 400 * 3600, 400 * 3600};
 
+    QVector<float> m_lineTimes;
     float m_currentTime;
     int m_currentIndex;
     int m_bufferIndex;

@@ -879,7 +879,7 @@ private slots:
         if (!python.waitForStarted()) QSKIP("no python3");
         python.write(input);
         python.closeWriteChannel();
-        QVERIFY(python.waitForFinished(240000));
+        QVERIFY(python.waitForFinished(100000));      // ctest gives up at 120 s
         const QStringList answers = QString(python.readAllStandardOutput()).split('\n', Qt::SkipEmptyParts);
         QVERIFY2(answers.count() == programs.count(), python.readAllStandardError());
 

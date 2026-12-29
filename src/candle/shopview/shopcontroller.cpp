@@ -40,6 +40,8 @@ const double ROUNDING = 0.01;       // mm, a zero set at the end of a jog is off
 // every 40 ms that is enough for fast clicking, and after the last click at most
 // two steps are still to come
 const int MAXJOGS = 2;
+const int TIMESTIME = 5000;         // between two calculations of the time that a file takes
+const int TAPTIME = 500;            // a tap that waits longer for a report is dropped
 
 const int LONGESTWORD = 8;          // of a file, in the header
 
@@ -243,8 +245,8 @@ void ShopController::resume()
         apply(m_hold.resume());
         released();
         continueSending();
-    } else if (m_main->m_senderState == frmMain::SenderPaused
-            || m_main->m_senderState == frmMain::SenderChangingTool) {
+    } else if (!onlyReleases() && (m_main->m_senderState == frmMain::SenderPaused
+            || m_main->m_senderState == frmMain::SenderChangingTool)) {
         // Paused in the classic view, or by M6
         m_main->ui->cmdFilePause->click();
     } else {
@@ -311,9 +313,23 @@ void ShopController::jogEnd()
     // The classic view ends its own jogs
     if (!m_active) return;
 
+    m_letGo = m_jogWaiting && m_jogStep > 0;
     m_jogWaiting = false;
+    m_tapped = false;
     if (m_holding) endJog();
     else if (m_jogs > 0) removeQueuedJogs();
+}
+
+// The press that jogEnd() took back just now was a whole tap on a step. Did the machine stand
+// then? Only a report that was asked for after it can tell
+void ShopController::jogTapped()
+{
+    if (!m_letGo || !m_active) return;
+
+    m_letGo = false;
+    m_jogWaiting = true;
+    m_tapped = true;
+    m_tapTime = m_clock.elapsed();
 }
 
 void ShopController::setStep(double mm)
@@ -430,6 +446,8 @@ void ShopController::resetSent()
 
         if (moving) forgetPosition();
         m_request = NoRequest;
+        m_resetDue = false;
+        m_leftRunning = false;
         m_stopped = false;
         // Leaving check mode: the classic view would restore the offsets itself
         if (m_active) m_main->m_aborting = false;
@@ -449,6 +467,10 @@ void ShopController::resetSent()
 
 void ShopController::connectionChanged()
 {
+    const bool working = m_main->m_senderState != frmMain::SenderStopped || m_main->m_sdRun
+        || m_spindle == SpindleOn || isHoming() || isMovePending() || isJogUnderWay()
+        || m_deviceState == frmMain::DeviceRun || m_deviceState == frmMain::DeviceHome;
+
     m_hold.clear();
     m_held = false;
     m_request = NoRequest;
@@ -457,6 +479,10 @@ void ShopController::connectionChanged()
     m_alarmNeedsReset = false;
     m_queries.clear();
     m_silentTicks = 0;
+
+    if (isConnected() && !m_main->m_settings->resetOnConnection()) m_leftRunning = false;
+    if (!isConnected() && m_active)
+        m_leftRunning = m_leftRunning || working;
 
     // The machine may go on with it by itself. It is ended as soon as it can be reached
     if (!isConnected() && m_active)
@@ -472,6 +498,7 @@ void ShopController::connectionChanged()
     // Settings are asked for in a second, reset or not
     m_settled = false;
     m_readyTime = m_clock.elapsed();
+    m_resetDue = isConnected() && m_main->m_settings->resetOnConnection();
 
     // What was under way cannot go on over a new connection
     if (m_active) endJob();
@@ -714,6 +741,11 @@ void ShopController::statusLine(const QString &line)
     askForSize();
     continueToZero();
     startJog();
+    // It moved, so the tap is not kept
+    if (m_tapped && m_answeredQuery >= m_tapTime) {
+        m_tapped = false;
+        m_jogWaiting = false;
+    }
 }
 
 void ShopController::answerLine(bool ok)
@@ -1107,7 +1139,7 @@ void ShopController::continueEndingJog()
 void ShopController::startJog()
 {
     if (!m_jogWaiting) return;
-    if (!isReadyToMove()) {
+    if (!isReadyToMove() || (m_tapped && m_clock.elapsed() - m_tapTime >= TAPTIME)) {
         m_jogWaiting = false;
         return;
     }
@@ -1121,6 +1153,7 @@ void ShopController::startJog()
         return;         // the end of a Hold jog, or of somebody else's, is not known
     }
     m_jogWaiting = false;
+    m_tapped = false;
 
     double distance = m_jogStep;
     if (hold) distance = m_limits.ready() ? (m_limits.max() - m_limits.min()).length()
@@ -1168,6 +1201,8 @@ void ShopController::sendJog(const QString &words, const QVector3D &direction, d
 // can be running
 void ShopController::dropJog()
 {
+    m_letGo = false;
+    m_tapped = false;
     m_jogWaiting = false;
     m_holding = false;
     m_goTo = NotGoing;
@@ -1256,6 +1291,45 @@ void ShopController::forgetOffsets(bool restore)
     m_systemAnswered = false;
 }
 
+void ShopController::setLineTimes(const QVector<float> &times)
+{
+    m_lineTimes = times;
+    notify();
+}
+
+// By the lines that are done and not by the clock, which also runs while the program waits
+int ShopController::timeLeft(int line) const
+{
+    // It stays 0 for a job that never says where some axis is
+    if (m_lineTimes.isEmpty() || m_lineTimes.last() <= 0) return -1;
+
+    // The parser numbers only the lines that it reads
+    const auto &rows = m_main->m_currentModel->data();
+    int number = -1;
+    for (int row = qMin(line, rows.count()) - 1; row >= 0 && number < 0; row--) number = rows.at(row).line;
+
+    const float done = number < 0 ? 0 : m_lineTimes.at(qMin(number, m_lineTimes.count() - 1));
+    return qRound((m_lineTimes.last() - done) * 60);
+}
+
+// Those of the open file may be from before the settings of the machine were known
+void ShopController::askForTimes()
+{
+    if (!m_active || !isSettled() || !isProgramReadable()
+            || m_main->m_senderState != frmMain::SenderStopped
+            || m_main->m_updateProgramEstimatedTimeFuture.isRunning()) return;
+
+    QVector<float> settings;
+    for (int number : { 11, 100, 101, 102, 110, 111, 112, 120, 121, 122 })
+        settings << m_main->m_settings->deviceSettings().value(number);
+    if ((!m_lineTimes.isEmpty() && settings == m_timeSettings)
+            || m_clock.elapsed() - m_timesAsked < TIMESTIME) return;
+
+    m_timeSettings = settings;
+    m_timesAsked = m_clock.elapsed();
+    m_main->updateProgramEstimatedTime(*m_main->m_currentDrawer->viewParser()->getLineSegments(), true);
+}
+
 void ShopController::onTimer()
 {
     const qint64 now = m_clock.elapsed();
@@ -1281,6 +1355,7 @@ void ShopController::onTimer()
     m_tickTime = now;
     apply(m_hold.tick(m_holdTime));
 
+    askForTimes();
     sendRequest();
     // The controller did not even answer the reset
     if (!m_main->m_resetCompleted && now - m_requestTime >= REQUESTTIME) m_request = NoRequest;
@@ -1344,7 +1419,7 @@ ShopController::FitBasis ShopController::fitBasis() const
 // Not while a thread writes it, nor a heightmap's probe program
 bool ShopController::isProgramReadable() const
 {
-    return hasProgram() && !m_main->m_updateParserFuture.isRunning()
+    return hasProgram() && !m_main->isToolpathUpdating()
         && m_main->m_currentDrawer == m_main->m_codeDrawer;
 }
 
@@ -1430,7 +1505,7 @@ void ShopController::updateFit()
         redraw = true;
     }
     // A thread that rebuilds the toolpath updates it by itself
-    if (redraw && !m_main->m_updateParserFuture.isRunning()) drawer->update();
+    if (redraw && !m_main->isToolpathUpdating()) drawer->update();
 }
 
 // ---------------------------------------------------------------------------
@@ -1526,6 +1601,8 @@ bool ShopController::isJogInTheWay() const
 bool ShopController::mayHome() const
 {
     if (!m_active || isLoading() || isJogInTheWay()) return false;
+    // frmMain resets the controller soon, and the request would be lost with that
+    if (m_resetDue && m_clock.elapsed() - m_readyTime < SETTLETIME) return false;
 
     const ShopState::Screen current = screen();
     return current == ShopState::Locked || current == ShopState::Ready
@@ -1540,6 +1617,8 @@ bool ShopController::mayUnlock() const
 bool ShopController::mayStart() const
 {
     if (!m_active || isStale() || isLoading() || !hasProgram() || !isSettled()) return false;
+    // Changed in the classic view a moment ago
+    if (m_main->isToolpathUpdating()) return false;
     if (screen() != ShopState::Ready && screen() != ShopState::Stopped) return false;
     return m_deviceState == frmMain::DeviceIdle && m_restoreSystem.isEmpty() && !m_holding && isJogOver();
 }
@@ -1550,21 +1629,56 @@ bool ShopController::mayPause() const
     return m_active && screen() == ShopState::Cutting && m_deviceState != frmMain::DeviceCheck;
 }
 
+// Grbl takes no "~" then
+bool ShopController::isDoorOpen() const
+{
+    return m_deviceState == frmMain::DeviceDoor1 || m_deviceState == frmMain::DeviceDoor2;
+}
+
+// Also closed again, until it is released, and while the spindle speeds up after that
+bool ShopController::isAtDoor() const
+{
+    return isDoorOpen() || m_deviceState == frmMain::DeviceDoor0 || m_deviceState == frmMain::DeviceDoor3;
+}
+
+// Whether resume() sends no more than "~": the machine has to be let go before the job can go on,
+// or during a tool change before the new tool can be zeroed
+bool ShopController::onlyReleases() const
+{
+    return waitingLine() == TOOLCOMMANDS || m_deviceState == frmMain::DeviceDoor0
+        || (m_deviceState == frmMain::DeviceHold0 && m_main->m_senderState == frmMain::SenderChangingTool);
+}
+
+// Those of the settings, and whatever else is not Candle's own question
+bool ShopController::isToolCommandPending() const
+{
+    if (!m_main->m_queue.isEmpty()) return true;
+    foreach (const CommandAttributes &ca, m_main->m_commands)
+        if (!ca.command.startsWith('$')) return true;
+    return false;
+}
+
 bool ShopController::mayResume() const
 {
     if (!m_active || isStale() || isLoading()) return false;
 
     const ShopState::Screen current = screen();
     if (current != ShopState::Paused && current != ShopState::ChangingTool) return false;
-    if (m_questions.current() != ShopQuestions::None) return false;
+    if (m_questions.current() != ShopQuestions::None || isDoorOpen()
+            || m_deviceState == frmMain::DeviceDoor3) return false;
 
     const bool paused = m_hold.phase() == HoldSequence::Paused;
 
     // A jog during the tool change: Grbl refuses the program's lines until it is over
     if (!paused && m_main->m_senderState == frmMain::SenderChangingTool
             && (isJogUnderWay() || m_jogWaiting || m_goTo != NotGoing)) return false;
-    if (!paused && (m_main->m_senderState == frmMain::SenderPaused || m_main->m_senderState == frmMain::SenderChangingTool))
-        return m_main->ui->cmdFilePause->isEnabled();
+    if (!paused && !onlyReleases()
+            && (m_main->m_senderState == frmMain::SenderPaused || m_main->m_senderState == frmMain::SenderChangingTool)) {
+        // The second click of a double click does not go on with the job. And an M0 in the tool
+        // change commands would not be announced any more
+        return m_main->ui->cmdFilePause->isEnabled() && !isJustReleased()
+            && !(m_main->m_senderState == frmMain::SenderChangingTool && isToolCommandPending());
+    }
     // From here on it is "~"
     return !isJustReleased() && (!waitingLine() || isAnnounced());
 }
@@ -1679,8 +1793,11 @@ HoldSequence::Motion ShopController::motion() const
     case frmMain::DeviceHome:
         return HoldSequence::Homing;
     case frmMain::DeviceHold0:
+    case frmMain::DeviceDoor0:      // closed again
+    case frmMain::DeviceDoor1:      // open
         return HoldSequence::HoldDone;
     case frmMain::DeviceHold1:
+    case frmMain::DeviceDoor2:      // just opened
         return HoldSequence::HoldMoving;
     case frmMain::DeviceAlarm:
         return HoldSequence::Alarmed;
@@ -1699,7 +1816,8 @@ ShopState::Screen ShopController::screen() const
     if (m_main->m_sdRun) return ShopState::RunningFromSd;
 
     if (m_questions.current() == ShopQuestions::Error)
-        return m_deviceState == frmMain::DeviceHold0 ? ShopState::Paused : ShopState::Pausing;
+        return m_deviceState == frmMain::DeviceHold0 || m_deviceState == frmMain::DeviceDoor0
+            || m_deviceState == frmMain::DeviceDoor1 ? ShopState::Paused : ShopState::Pausing;
     if (m_hold.phase() == HoldSequence::Pausing) return ShopState::Pausing;
     if (m_hold.phase() == HoldSequence::Paused) return ShopState::Paused;
 
@@ -1767,11 +1885,18 @@ ShopState ShopController::state() const
     if (s.panel == ShopState::WaitingPanel) {
         s.waitingLine = waitingLine();
         s.waitingComment = waitingComment(s.waitingLine);
+    }
+    if (s.panel == ShopState::WaitingPanel || s.panel == ShopState::ToolChangePanel) {
         s.spindleTurns = m_spindleTurns;
         s.spindleMayTurn = m_spindle != SpindleOff;
+        s.spindleReturns = isAtDoor() && m_spindle == SpindleOn;
     }
     s.mayWaitAgain = m_mayHoldAgain;
     s.changingTool = isChangingTool();
+    s.doorOpen = isDoorOpen();
+    s.held = isAtDoor() || m_deviceState == frmMain::DeviceHold0 || m_deviceState == frmMain::DeviceHold1;
+    s.onlyReleases = onlyReleases();
+    s.leftRunning = m_leftRunning;
     s.messageTitle = m_messageTitle;
     s.messageText = m_messageText;
     s.job = m_main->m_senderState != frmMain::SenderStopped;
@@ -1788,7 +1913,7 @@ ShopState ShopController::state() const
         s.line = qMin(s.lines, m_main->m_fileProcessedCommandIndex + 1);
 
     s.elapsed = ui->glwVisualizer->spendTime();
-    s.remaining = QTime(0, 0).addSecs(qMax(0, s.elapsed.secsTo(ui->glwVisualizer->estimatedTime())));
+    s.remaining = timeLeft(s.line);
     s.feedOverride = ui->slbFeedOverride->currentValue();
     s.spindleOverride = ui->slbSpindleOverride->currentValue();
 

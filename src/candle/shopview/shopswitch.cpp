@@ -20,7 +20,8 @@
 
 namespace {
 
-const QSize SMALLEST(1024, 768);
+// What a screen of 768 lines leaves beside the title bar and the taskbar of Windows 10
+const QSize SMALLEST(1024, 690);
 
 // The mockup's colors for the 3D view
 const char *const VIEWBACKGROUND = "#151a1e";
@@ -34,9 +35,9 @@ const char *const AXISCOLORS[] = { "#ff8577", "#7fd48b", "#7db8ff" };
 // The 3D view is drawn anew all the time, and with it the whole window
 const int VIEWFPS = 25;
 
-// And the thread that draws it also answers a click on Stop. This is more than the
-// picture can show of any real program
-const int VIEWLINES = 250000;
+// And the thread that draws it also answers a click on Stop. Of a program with more lines, short
+// ones are drawn as one. On two slow processors without a graphics card a frame takes 0.2 s then
+const int VIEWLINES = 40000;
 
 const int BUTTONSIZE = 44;
 const int ICONSIZE = 28;
@@ -239,7 +240,7 @@ void frmMain::finishShopLoad()
 // not in a job, nor when the user has moved it
 void frmMain::fitShopPicture(bool anyway)
 {
-    if (!isShopViewOpen() || m_programLoading || m_updateParserFuture.isRunning()
+    if (!isShopViewOpen() || m_programLoading || isToolpathUpdating()
             || m_currentDrawer != m_codeDrawer) return;
     if (!anyway && (m_senderState != SenderStopped || ui->glwVisualizer->isMoved())) return;
 
@@ -357,7 +358,7 @@ void frmMain::restoreClassicLook()
 void frmMain::updateColors()
 {
     // Not while a thread rebuilds the toolpath: it updates the drawer itself when done
-    if (!m_updateParserFuture.isRunning()) m_codeDrawer->update();
+    if (!isToolpathUpdating()) m_codeDrawer->update();
     m_toolDrawer->update();
     m_selectionDrawer->update();
     m_machineBoundsDrawer->update();

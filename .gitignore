@@ -89,3 +89,5 @@ vcpkg_installed
 build
 
 obj
+#python
+__pycache__

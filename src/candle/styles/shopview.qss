@@ -96,6 +96,7 @@ QLabel[digits="true"][old="true"] { color: #636a6f; }
 #shopPanel { background-color: #2a333a; border: 2px solid #3d4951; }
 #shopPanel[fault="true"] { background-color: #c9382b; border-color: #c9382b; }
 #shopPanelTitle { font-size: 19px; font-weight: bold; }
+#shopPanelSpindle { font-size: 21px; font-weight: bold; padding: 4px 12px; color: #1b1300; background-color: #ffc53d; border-radius: 4px; }
 #shopPanel[fault="true"] QLabel { color: #ffffff; }
 #shopPanel QPushButton { padding: 0 18px; }
 #shopPanel[fault="true"] QPushButton { color: #5b120b; background-color: #ffffff; }

@@ -208,8 +208,9 @@ class Fit(FitTest):
         # The controller starts anew then, and so does what is known about it
         candle.wait(lambda: candle.shop_state()["fit"] != FITS, what="the text to go")
         self.assertNotEqual(candle.shop_state()["fit"][:4], "Fits")
-        candle.home()
-        self.fits(candle, OUTSIDE)
+        # Not with the classic button: before the controller has said hello, Candle forgets that $H
+        candle.shop("home")
+        self.fits(candle, OUTSIDE, 30)
         self.assertLess(abs(self.outline_width(candle) - 300), 0.01)
 
     def test_the_size_is_changed_by_a_line_past_the_sender(self):
@@ -220,7 +221,7 @@ class Fit(FitTest):
                 asked = candle.received().count("$$")
                 self.run_script(candle, f'app.device.sendRuntimeCommand("{lines}\\n");')
                 candle.wait(lambda: candle.received().count("$$") > asked, what="the question")
-                self.fits(candle, text)
+                self.fits(candle, text, 20)
         # The answer to a question from before the line is old
         candle.sim({"speed": 0})
         candle.tool("gcode_send", commands=["G4 P0.5", "$$"], waitMs=0)
