@@ -6236,9 +6236,15 @@ void frmMain::updateProgramEstimatedTime(const QVector<LineSegment> &lines, bool
         return;
     }
 
-    m_updateProgramEstimatedTimeFuture = QtConcurrent::run([=, &future = m_updateProgramEstimatedTimeFuture]
+    // The thread must not use the future: it is being assigned just when the thread starts, and
+    // copying it then frees it twice
+    auto cancelled = std::make_shared<std::atomic<bool>>(false);
+    m_estimateCancelled = cancelled;
+    const auto set = m_settings->deviceSettings();
+
+    m_updateProgramEstimatedTimeFuture = QtConcurrent::run([=]
     {
-        auto set = m_settings->deviceSettings();
+        const auto isCancelled = [=] { return cancelled->load(); };
         const int x = (int)set.value(120, 0) * 3600, y = (int)set.value(121, 0) * 3600,
             z = (int)set.value(122, 0) * 3600;
         // The classic view takes them in another order, and its number stays as it was
@@ -6270,9 +6276,9 @@ void frmMain::updateProgramEstimatedTime(const QVector<LineSegment> &lines, bool
         ); };
         auto estimator = create(onlyShop ? ordered : classic);
 
-        auto t = estimator->calculateTime([=] { return future.isCanceled(); });
+        auto t = estimator->calculateTime(isCancelled);
 
-        if (!onlyShop && !future.isCanceled()) {
+        if (!onlyShop && !isCancelled()) {
             auto r = QTime(0, 0, 0);
             r = r.addSecs(qMin((int)(t * 60), 23 * 3600 + 59 * 60 + 59));
 
@@ -6283,17 +6289,16 @@ void frmMain::updateProgramEstimatedTime(const QVector<LineSegment> &lines, bool
             });
         }
 
-        // Also if it was cut short: at its very start the future may look canceled
-        if (((!onlyShop && classic != ordered) || estimator->progress() < 100) && !future.isCanceled()) {
+        if (!onlyShop && classic != ordered && !isCancelled()) {
             QtConcurrent::run([=] { delete estimator; });
             estimator = create(ordered);
-            estimator->calculateTime([=] { return future.isCanceled(); });
+            estimator->calculateTime(isCancelled);
         }
         auto lineTimes = estimator->lineTimes();
 
         QtConcurrent::run([=] { delete estimator; });
 
-        if (!future.isCanceled())
+        if (!isCancelled())
             QMetaObject::invokeMethod(ui->glwVisualizer, [=] { m_shop->setLineTimes(lineTimes); });
     });
 }
@@ -6302,6 +6307,7 @@ void frmMain::ensureProgramEstimatedTimeUpdateNotRunning()
 {
     if (m_updateProgramEstimatedTimeFuture.isRunning())
     {
+        m_estimateCancelled->store(true);
         m_updateProgramEstimatedTimeFuture.cancel();
         m_updateProgramEstimatedTimeFuture.waitForFinished();
     }

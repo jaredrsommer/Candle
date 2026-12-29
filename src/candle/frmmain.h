@@ -18,7 +18,9 @@
 #include <QScriptEngine>
 #include <QGroupBox>
 #include <QPalette>
+#include <atomic>
 #include <exception>
+#include <memory>
 #include <QFuture>
 
 #include "parser/gcodeviewparse.h"
@@ -510,6 +512,7 @@ private:
     // Futures
     QFuture<void> m_updateParserFuture;
     QFuture<void> m_updateProgramEstimatedTimeFuture;
+    std::shared_ptr<std::atomic<bool>> m_estimateCancelled;   // of the one that runs
 
     // Initialization
     void initVariables();

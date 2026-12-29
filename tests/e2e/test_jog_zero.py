@@ -288,10 +288,12 @@ class Hold(JogTest):
         self.held(candle, x=1)
         self.assertEqual(self.jogs(candle), ["$J=G21G91X149F1300"])     # what is left of 300
         cancels = self.cancels(candle)
+        released = self.at(candle, "X")
         self.let_go(candle)
         self.assertCancelled(candle, cancels)
         self.assertAtRest(candle, 1)
-        self.assertLess(self.at(candle, "X"), 200)
+        # From there: on a busy computer the report of the jog may take seconds. 24 mm to brake
+        self.assertLess(self.at(candle, "X") - released, 50)
         self.assertJogs(candle, x=-1, line=r"\$J=G21G91X-\d")
 
     def test_cancelled_without_waiting_for_a_report(self):

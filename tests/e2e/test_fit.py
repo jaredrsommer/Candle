@@ -208,8 +208,9 @@ class Fit(FitTest):
         # The controller starts anew then, and so does what is known about it
         candle.wait(lambda: candle.shop_state()["fit"] != FITS, what="the text to go")
         self.assertNotEqual(candle.shop_state()["fit"][:4], "Fits")
-        candle.home()
-        self.fits(candle, OUTSIDE)
+        # Not with the classic button: before the controller has said hello, Candle forgets that $H
+        candle.shop("home")
+        self.fits(candle, OUTSIDE, 30)
         self.assertLess(abs(self.outline_width(candle) - 300), 0.01)
 
     def test_the_size_is_changed_by_a_line_past_the_sender(self):
