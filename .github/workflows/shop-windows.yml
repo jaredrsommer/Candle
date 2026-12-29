@@ -4,12 +4,6 @@ name: Shop / Windows (x64)
 
 on:
   workflow_dispatch:
-  push:
-    branches: [shop-view]
-    paths:
-      - 'src/**'
-      - 'CMakeLists.txt'
-      - '.github/workflows/shop-windows.yml'
 
 permissions:
   contents: read

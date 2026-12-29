@@ -4,14 +4,26 @@ This is a newer copy of Candle that runs from its own folder.
 There is nothing to install and it doesn't need the internet.
 It needs 64-bit Windows 10.
 
-In this first version nothing looks different from normal Candle.
-We only want to see that it runs on the shop PC.
+This is a tryout copy with the new dark shop view. It has only been
+tested on a simulated machine so far. Use your old Candle for real
+cuts until you hear that this one is ready.
 
 HOW TO START
 1. Copy the whole CandleShop folder to C:\CandleShop
 2. Close the old Candle. Only one program at a time can use the USB port.
 3. Open C:\CandleShop and double-click candle.exe
 4. Open Settings, pick the port, set the speed to 115200.
+5. For the dark screen, open the View menu and click "Shop view".
+   "Classic view" at the top right takes you back.
+
+FIRST TIME ON THE ROUTER
+- Keep the spindle off and the bit well above the table.
+- Keep your hand near the router's power switch or emergency stop.
+- Press Home, then jog a little in every direction. Check that the
+  router moves the way the button says. With the step set to Hold,
+  it must stop when you let go.
+- Press Stop while it is moving. It must stop.
+- Run a small file up in the air before you cut anything.
 
 IF WINDOWS SHOWS A BLUE "Windows protected your PC" BOX
 That is because this program isn't signed. Click "More info",
