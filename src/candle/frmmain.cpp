@@ -350,6 +350,17 @@ void frmMain::initProgramTable()
     connect(&m_probeModel, &GCodeTableModel::commandChanged, this, &frmMain::onTableCellChanged);
     connect(&m_heightMapModel, &HeightMapTableModel::dataChangedByUserInput, [this] { updateHeightMapInterpolationDrawer(); });
 
+    // A thread may be reading it for the toolpath. Another one starts after the change
+    foreach (GCodeTableModel *model, QList<GCodeTableModel*>() << &m_programModel << &m_programHeightmapModel << &m_probeModel) {
+        const auto stopReading = [=] {
+            if (m_toolpathUpdate && m_toolpathUpdate->model == model) ensureParserUpdateNotRunning();
+        };
+        connect(model, &GCodeTableModel::commandAboutToChange, this, stopReading);
+        connect(model, &GCodeTableModel::rowsAboutToBeInserted, this, stopReading);
+        connect(model, &GCodeTableModel::rowsAboutToBeRemoved, this, stopReading);
+        connect(model, &GCodeTableModel::modelAboutToBeReset, this, stopReading);
+    }
+
     ui->tblProgram->setModel(&m_programModel);
     ui->tblProgram->hideColumn(4);
     ui->tblProgram->hideColumn(5);
@@ -949,7 +960,7 @@ void frmMain::on_cmdFileOpen_clicked()
 
 void frmMain::on_cmdFileSend_clicked()
 {
-    if (m_shop->isOpeningFile() || m_currentModel->rowCount() == 1) return;
+    if (m_shop->isOpeningFile() || isToolpathUpdating() || m_currentModel->rowCount() == 1) return;
 
     on_cmdFileReset_clicked();
 
@@ -1264,7 +1275,7 @@ void frmMain::on_chkHeightMapUse_clicked(bool checked)
 {
     ui->glwVisualizer->setUpdatesEnabled(false);
 
-    ensureParserUpdateNotRunning();
+    finishParserUpdate();
 
     // Reset table view
     QByteArray headerState = ui->tblProgram->horizontalHeader()->saveState();
@@ -1638,7 +1649,7 @@ void frmMain::on_txtHeightMapInterpolationStepY_valueChanged(double arg1)
 
 void frmMain::on_cmdHeightMapMode_toggled(bool checked)
 {
-    ensureParserUpdateNotRunning();
+    finishParserUpdate();
 
     // Update flag
     m_heightMapMode = checked;
@@ -3061,8 +3072,7 @@ void frmMain::onTableCurrentChanged(const QModelIndex &idx1, const QModelIndex &
     }
 
     // Prevent updates if background parser update is running
-    // sender() is nullptr if calling directly from updateParser task
-    if (m_updateParserFuture.isRunning() && sender())
+    if (isToolpathUpdating())
         return;
 
     GcodeViewParse *parser = m_currentDrawer->viewParser();
@@ -3121,7 +3131,7 @@ void frmMain::onTableCurrentChanged(const QModelIndex &idx1, const QModelIndex &
 
 void frmMain::onTableSelectionChanged(const QItemSelection &selected, const QItemSelection &deselected)
 {
-    if (m_updateParserFuture.isRunning() && sender())
+    if (isToolpathUpdating())
         return;
 
     GcodeViewParse *parser = m_currentDrawer->viewParser();
@@ -3186,7 +3196,7 @@ void frmMain::onActRecentFileTriggered()
 
 void frmMain::on_cmdFileSendFromLine_clicked()
 {
-    if (m_shop->isOpeningFile() || m_currentModel->rowCount() == 1) return;
+    if (m_shop->isOpeningFile() || isToolpathUpdating() || m_currentModel->rowCount() == 1) return;
 
     //Line to start from
     int commandIndex = ui->tblProgram->currentIndex().row();
@@ -4753,6 +4763,8 @@ QString frmMain::evaluateCommand(QString command)
 
 void frmMain::updateParser()
 {
+    ensureParserUpdateNotRunning();
+
     ui->glwVisualizer->setUpdatesEnabled(false);
 
     GcodeViewParse *viewParser = m_currentDrawer->viewParser();
@@ -4822,6 +4834,8 @@ void frmMain::updateParser()
     ui->glwVisualizer->setUpdatesEnabled(!isMinimized() && visualizerVisible());
 }
 
+// After a change of the table. A thread reads the program and makes the new toolpath apart from the
+// one that is shown: nothing else may read what it writes. publishToolpath() then puts it in place
 void frmMain::updateParserInBackground()
 {
     ensureParserUpdateNotRunning();
@@ -4829,83 +4843,130 @@ void frmMain::updateParserInBackground()
     if (m_currentModel == &m_programModel)
         m_fileChanged = true;
 
-    ui->glwVisualizer->setUpdating(true);
+    auto update = std::make_shared<ToolpathUpdate>();
+    update->model = m_currentModel;
+    update->drawer = m_currentDrawer;
 
-    m_updateParserFuture = QtConcurrent::run([=, &future = m_updateParserFuture]
+    // Not both of them at a time: a big program has a hundred megabytes of segments
+    GcodeViewParse *shown = m_currentDrawer->viewParser();
+    foreach (auto axis, QList<GcodeViewParse::RotationAxis>() << GcodeViewParse::RotationAxisA
+             << GcodeViewParse::RotationAxisB << GcodeViewParse::RotationAxisC)
+        update->parser.setAxisRotationVector(axis, shown->getAxisRotationVector(axis));
+    shown->releaseSegments();
+
+    const double rapidSpeed = m_settings->rapidSpeed();
+    const double arcPrecision = m_settings->arcPrecision();
+    const bool arcDegreeMode = m_settings->arcDegreeMode();
+    const bool ignoreZ = m_codeDrawer->getIgnoreZ();
+
+    m_toolpathUpdate = update;
+    ui->glwVisualizer->setUpdating(true);
+    updateControlsState();
+
+    // The thread must not use the future either: it is being assigned just when the thread starts
+    m_updateParserFuture = QtConcurrent::run([=]
     {
+        const auto isCancelled = [=] { return update->cancelled.load(); };
+        const GCodeTableModel *model = update->model;
         auto gp = new GcodeParser();
 
-        gp->setTraverseSpeed(m_settings->rapidSpeed());
-        if (m_codeDrawer->getIgnoreZ())
+        gp->setTraverseSpeed(rapidSpeed);
+        if (ignoreZ)
             gp->reset(QVector3D(qQNaN(), qQNaN(), 0));
 
         QString stripped;
         QList<QByteArray> args;
 
-        for (int i = 0; i < m_currentModel->rowCount() - 1; i++)
+        update->lines.reserve(model->rowCount());
+
+        for (int i = 0; i < model->rowCount() - 1 && !isCancelled(); i++)
         {
             // Get stored args
-            args = m_currentModel->data().at(i).args;
+            args = model->data().at(i).args;
 
             // Store args if none
             if (args.isEmpty()) {
-                stripped = GcodePreprocessorUtils::removeComment(m_currentModel->commandAt(i));
+                stripped = GcodePreprocessorUtils::removeComment(model->commandAt(i));
                 args = GcodePreprocessorUtils::splitCommand(stripped);
-                if (!m_currentModel->isLazy(i)) m_currentModel->data()[i].args = args;
+                if (!model->isLazy(i)) update->args.append(qMakePair(i, args));
             }
 
             // Add command to parser
-            gp->addCommand(args, m_currentModel->commandAt(i));
-
-            // Update table model
-            m_currentModel->data()[i].state = GCodeItem::InQueue;
-            m_currentModel->data()[i].response = QByteArray();
-            m_currentModel->data()[i].line = gp->getCommandNumber();
-
-            if (future.isCanceled())
-            {
-                // Free resources in separate task for fast finish
-                QtConcurrent::run([=] { delete gp; });
-                return;
-            }
+            gp->addCommand(args, model->commandAt(i));
+            update->lines.append(gp->getCommandNumber());
         }
 
-        auto viewParser = m_currentDrawer->viewParser();
-        viewParser->reset();
-        viewParser->updateFromParser(gp, m_settings->arcPrecision(), m_settings->arcDegreeMode(), [=] { return future.isCanceled(); });
+        if (!isCancelled())
+            update->parser.updateFromParser(gp, arcPrecision, arcDegreeMode, isCancelled);
 
+        // Free resources in separate task for fast finish
         QtConcurrent::run([=] { delete gp; });
 
-        if (future.isCanceled())
-            return;
-
-        updateProgramEstimatedTime(*viewParser->getLineSegments());
-
-        m_currentDrawer->update();
-
-        QMetaObject::invokeMethod(this, [=]
-        {
-            ui->glwVisualizer->updateModelBounds(m_currentDrawer);
-            ui->glwVisualizer->setUpdating(false);
-            updateControlsState();
-
-            auto currentIndex = ui->tblProgram->selectionModel()->currentIndex();
-            auto firstRowIndex = m_currentModel->index(0, currentIndex.column());
-            onTableCurrentChanged(currentIndex, firstRowIndex);
-            onTableSelectionChanged(ui->tblProgram->selectionModel()->selection(), QItemSelection());
-        });
+        if (!isCancelled())
+            QMetaObject::invokeMethod(this, [=] { publishToolpath(update); });
     });
 }
 
+void frmMain::publishToolpath(const std::shared_ptr<ToolpathUpdate> &update)
+{
+    // Cancelled or put in place meanwhile
+    if (m_toolpathUpdate != update) return;
+
+    // It has nothing left to do but to end
+    m_updateParserFuture.waitForFinished();
+    m_toolpathUpdate.reset();
+
+    // Update table model
+    QList<GCodeItem> &items = update->model->data();
+    for (int i = 0; i < update->lines.count(); i++)
+    {
+        items[i].state = GCodeItem::InQueue;
+        items[i].response = QByteArray();
+        items[i].line = update->lines.at(i);
+    }
+    foreach (const auto &args, update->args)
+        items[args.first].args = args.second;
+
+    update->drawer->viewParser()->take(update->parser);
+    updateProgramEstimatedTime(*update->drawer->viewParser()->getLineSegments());
+
+    update->drawer->update();
+    ui->glwVisualizer->updateModelBounds(update->drawer);
+    ui->glwVisualizer->setUpdating(false);
+    updateControlsState();
+
+    auto currentIndex = ui->tblProgram->selectionModel()->currentIndex();
+    auto firstRowIndex = m_currentModel->index(0, currentIndex.column());
+    onTableCurrentChanged(currentIndex, firstRowIndex);
+    onTableSelectionChanged(ui->tblProgram->selectionModel()->selection(), QItemSelection());
+}
+
+// Of updateParserInBackground(), or of a file that is being opened
+bool frmMain::isToolpathUpdating() const
+{
+    return m_toolpathUpdate || m_updateParserFuture.isRunning();
+}
+
+// Drops the new toolpath, and the one before it is gone: another update has to follow
 void frmMain::ensureParserUpdateNotRunning()
 {
-    if (m_updateParserFuture.isRunning())
+    if (m_toolpathUpdate)
     {
-        m_updateParserFuture.cancel();
-        m_updateParserFuture.waitForFinished();
+        m_toolpathUpdate->cancelled = true;
+        m_toolpathUpdate.reset();
 
         ui->glwVisualizer->setUpdating(false);
     }
+    m_updateParserFuture.waitForFinished();
+}
+
+// For what needs the toolpath of the program as it is now
+void frmMain::finishParserUpdate()
+{
+    if (!m_toolpathUpdate) return;
+
+    m_updateParserFuture.waitForFinished();
+    publishToolpath(std::shared_ptr<ToolpathUpdate>(m_toolpathUpdate));
 }
 
 void frmMain::storeParserState()
@@ -5701,7 +5762,8 @@ void frmMain::updateControlsState() {
         && (m_heightMapMode ? !m_heightMapFileName.isEmpty(): !m_programFileName.isEmpty()));
     ui->cmdFileOpen->setEnabled(m_senderState == SenderStopped);
     ui->cmdFileReset->setEnabled((m_senderState == SenderStopped) && m_programModel.rowCount() > 1 && !m_sdRun);
-    ui->cmdFileSend->setEnabled(portOpened && (m_senderState == SenderStopped) && m_programModel.rowCount() > 1 && !m_sdRun);
+    ui->cmdFileSend->setEnabled(portOpened && (m_senderState == SenderStopped) && m_programModel.rowCount() > 1 && !m_sdRun
+        && !isToolpathUpdating());
     ui->cmdFileSendFromLine->setEnabled(ui->cmdFileSend->isEnabled() && !ui->cmdHeightMapMode->isChecked() && !m_sdRun);
     ui->cmdFilePause->setEnabled(portOpened && (process || paused) && (m_senderState != SenderPausing) && !m_sdRun);
     ui->cmdFilePause->setChecked(paused);
@@ -6241,8 +6303,7 @@ void frmMain::updateProgramEstimatedTime(const QVector<LineSegment> &lines, bool
     if (!lines.size()) {
         ui->glwVisualizer->setSpendTime(QTime(0, 0, 0));
         ui->glwVisualizer->setEstimatedTime(QTime(0, 0, 0));
-        // This may be the thread that reads the changed program
-        QMetaObject::invokeMethod(ui->glwVisualizer, [=] { m_shop->setLineTimes(QVector<float>()); });
+        m_shop->setLineTimes(QVector<float>());
         return;
     }
 

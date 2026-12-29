@@ -60,6 +60,7 @@ bool GCodeTableModel::setData(const QModelIndex &index, const QVariant &value, i
 
                     if (newCommand != oldCommand)
                     {
+                        emit commandAboutToChange();
                         m_data[index.row()].command = newCommand;
                         m_data[index.row()].command.squeeze();
                         m_data[index.row()].srcOffset = -1;

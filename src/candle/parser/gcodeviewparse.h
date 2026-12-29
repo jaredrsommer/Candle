@@ -66,6 +66,10 @@ public:
     bool hasLineSegments(int line) const;
 
     void reset();
+    // Frees them, but the bounds stay: what is on the screen is still the old toolpath
+    void releaseSegments();
+    // All that updateFromParser() has made there, which gets what was here
+    void take(GcodeViewParse &other);
 
     // For checkFit()
     const FitNotes &notes() const { return m_notes; }

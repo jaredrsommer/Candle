@@ -15,7 +15,8 @@ from harness import shortcuts
 
 # X key codes of the evdev layout Xvfb uses
 KEYS = {"KP_2": 88, "KP_4": 83, "KP_5": 84, "KP_6": 85, "KP_8": 80, "Num_Lock": 77,
-        "Shift": 50, "Tab": 23, "space": 65, "Escape": 9, "Return": 36, "KP_Enter": 104, "F9": 75}
+        "Shift": 50, "Tab": 23, "space": 65, "Escape": 9, "Return": 36, "KP_Enter": 104, "F9": 75,
+        "Insert": 118}
 
 
 KEYPAD = 0x20000000     # Qt::KeypadModifier

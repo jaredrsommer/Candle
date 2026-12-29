@@ -49,6 +49,7 @@ public:
     Qt::ItemFlags flags(const QModelIndex &index) const override;
 
     QList<GCodeItem> &data();
+    const QList<GCodeItem> &data() const { return m_data; }
 
     void setSource(const QSharedPointer<ProgramSource> &source);
     const QSharedPointer<ProgramSource> &source() const { return m_source; }
@@ -65,6 +66,7 @@ public:
     void addRow(int row);
 
 signals:
+    void commandAboutToChange();
     void commandChanged(int row, const QByteArray &oldValue, const QByteArray &newValue);
     void commandsInserted(int row, const QList<QByteArray> &commands);
     void rowAdded(int row);

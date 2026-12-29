@@ -1419,7 +1419,7 @@ ShopController::FitBasis ShopController::fitBasis() const
 // Not while a thread writes it, nor a heightmap's probe program
 bool ShopController::isProgramReadable() const
 {
-    return hasProgram() && !m_main->m_updateParserFuture.isRunning()
+    return hasProgram() && !m_main->isToolpathUpdating()
         && m_main->m_currentDrawer == m_main->m_codeDrawer;
 }
 
@@ -1505,7 +1505,7 @@ void ShopController::updateFit()
         redraw = true;
     }
     // A thread that rebuilds the toolpath updates it by itself
-    if (redraw && !m_main->m_updateParserFuture.isRunning()) drawer->update();
+    if (redraw && !m_main->isToolpathUpdating()) drawer->update();
 }
 
 // ---------------------------------------------------------------------------
@@ -1617,6 +1617,8 @@ bool ShopController::mayUnlock() const
 bool ShopController::mayStart() const
 {
     if (!m_active || isStale() || isLoading() || !hasProgram() || !isSettled()) return false;
+    // Changed in the classic view a moment ago
+    if (m_main->isToolpathUpdating()) return false;
     if (screen() != ShopState::Ready && screen() != ShopState::Stopped) return false;
     return m_deviceState == frmMain::DeviceIdle && m_restoreSystem.isEmpty() && !m_holding && isJogOver();
 }

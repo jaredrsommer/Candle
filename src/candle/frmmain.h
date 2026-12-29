@@ -509,6 +509,17 @@ private:
     QVector3D m_fittedLow, m_fittedHigh;            // what was fitted last
     QSize m_fittedSize;
 
+    // What updateParserInBackground() makes. Until it is done only its thread uses it
+    struct ToolpathUpdate {
+        std::atomic<bool> cancelled { false };
+        GCodeTableModel *model;
+        GcodeDrawer *drawer;
+        GcodeViewParse parser;
+        QVector<int> lines;                             // of the rows of the model
+        QVector<QPair<int, QList<QByteArray>>> args;    // and what those that had none are made of
+    };
+    std::shared_ptr<ToolpathUpdate> m_toolpathUpdate;   // until it is put in place
+
     // Futures
     QFuture<void> m_updateParserFuture;
     QFuture<void> m_updateProgramEstimatedTimeFuture;
@@ -547,6 +558,9 @@ private:
     // Parser
     void updateParser();
     void updateParserInBackground();
+    void publishToolpath(const std::shared_ptr<ToolpathUpdate> &update);
+    bool isToolpathUpdating() const;
+    void finishParserUpdate();
     void ensureParserUpdateNotRunning();
     void storeParserState();
     void restoreParserState();

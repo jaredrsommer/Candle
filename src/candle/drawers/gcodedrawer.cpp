@@ -361,7 +361,7 @@ bool GcodeDrawer::updateVectors()
     }
 
     // The dots are drawn over, too
-    for (int i = 0; i < m_points.count() && i < m_dots.count(); i++)
+    for (int i = 0; i < m_points.count() && i < m_dots.count() && m_dots.at(i) < list->count(); i++)
         m_points[i].color = getSegmentColorVector(&list->operator[](m_dots.at(i)));
     if (isVbo && !m_points.isEmpty())
         glBufferSubData(GL_ARRAY_BUFFER, (m_triangles.count() + m_lines.count()) * sizeof(VertexData),
@@ -468,8 +468,11 @@ bool GcodeDrawer::updateRaster()
         double pixelSize = m_viewParser->getModelMinLineLength();
         QVector3D origin = m_viewParser->getViewLowerBounds();
 
-        foreach (int i, m_indexes) setImagePixelColor(m_image, (list->at(i).getEnd().x() - origin.x()) / pixelSize,
-                                                      (list->at(i).getEnd().y() - origin.y()) / pixelSize, getSegmentColor(&list->operator[](i)).rgb());
+        foreach (int i, m_indexes) {
+            if (i < 0 || i >= list->count()) continue;
+            setImagePixelColor(m_image, (list->at(i).getEnd().x() - origin.x()) / pixelSize,
+                               (list->at(i).getEnd().y() - origin.y()) / pixelSize, getSegmentColor(&list->operator[](i)).rgb());
+        }
 
         if (m_texture) m_texture->setData(QOpenGLTexture::RGB, QOpenGLTexture::UInt8, m_image.bits());
     }

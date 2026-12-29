@@ -240,7 +240,7 @@ void frmMain::finishShopLoad()
 // not in a job, nor when the user has moved it
 void frmMain::fitShopPicture(bool anyway)
 {
-    if (!isShopViewOpen() || m_programLoading || m_updateParserFuture.isRunning()
+    if (!isShopViewOpen() || m_programLoading || isToolpathUpdating()
             || m_currentDrawer != m_codeDrawer) return;
     if (!anyway && (m_senderState != SenderStopped || ui->glwVisualizer->isMoved())) return;
 
@@ -358,7 +358,7 @@ void frmMain::restoreClassicLook()
 void frmMain::updateColors()
 {
     // Not while a thread rebuilds the toolpath: it updates the drawer itself when done
-    if (!m_updateParserFuture.isRunning()) m_codeDrawer->update();
+    if (!isToolpathUpdating()) m_codeDrawer->update();
     m_toolDrawer->update();
     m_selectionDrawer->update();
     m_machineBoundsDrawer->update();
