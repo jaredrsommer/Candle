@@ -5035,35 +5035,35 @@ void frmMain::loadFile(QString fileName)
         }
     }
 
+    // Try to set up a lazy-backed load: line spans are recorded by a byte
+    // scan and command texts stay in a copy of the file's bytes.
+    QSharedPointer<ProgramSource> source(new ProgramSource());
+    bool unreadable;
+
+    if (!source->open(fileName, nullptr, &unreadable)) {
+        source.reset();
+
+        if (unreadable) {
+            QMessageBox::critical(this, this->windowTitle(), tr("Can't open file:\n") + fileName);
+            return;
+        }
+    }
+
     // Set filename
     m_programFileName = fileName;
-
-    // Try to set up a lazy-backed load: line spans are recorded by a byte
-    // scan and command texts stay in the memory-mapped source file.
-    QVector<int> offsets, lengths;
-    QString error;
-    QSharedPointer<ProgramSource> source;
-
-    if (ProgramSource::scanLines(fileName, offsets, lengths, &error)) {
-        source = QSharedPointer<ProgramSource>(new ProgramSource());
-
-        if (!source->open(fileName, &error))
-            source.reset();
-    }
 
     if (source) {
         QSharedPointer<LoadSource> lines(new LoadSource);
         lines->map = source;
-        lines->offsets = std::move(offsets);
-        lines->lengths = std::move(lengths);
+        source->scanLines(lines->offsets, lines->lengths);
 
         loadFileLines(lines, lines->offsets.count());
 
         return;
     }
 
-    // Fall back to an eager load for files that can't be memory-mapped
-    // (UTF-16, non-UTF8, over 2 GB). Files that comfortably fit in RAM are
+    // Fall back to an eager load for files that can't back a lazy one
+    // (empty, UTF-16, over 2 GB). Files that comfortably fit in RAM are
     // decoded into a line list and go through the same parallel pipeline;
     // larger ones are streamed line-by-line serially without keeping the
     // whole file in memory.
@@ -5476,16 +5476,16 @@ bool frmMain::saveProgramToFile(QString fileName, GCodeTableModel *model)
 
 void frmMain::reanchorProgramSource(const QString &fileName)
 {
+    // Its thread reads the texts
+    finishParserUpdate();
+
     QVector<int> offsets, lengths;
-    QString error;
-
-    if (!ProgramSource::scanLines(fileName, offsets, lengths, &error))
-        return;
-
     QSharedPointer<ProgramSource> source(new ProgramSource());
 
-    if (!source->open(fileName, &error))
+    if (!source->open(fileName))
         return;
+
+    source->scanLines(offsets, lengths);
 
     QList<GCodeItem> &items = m_programModel.data();
 

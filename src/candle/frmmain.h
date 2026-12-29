@@ -571,7 +571,7 @@ private:
     void loadFile(QString fileName);
     void loadFile(const QList<QString> &data);
     // Line-addressed view of the program text: either spans into a
-    // memory-mapped file (offsets/lengths) or an already decoded list.
+    // file kept in memory (offsets/lengths) or an already decoded list.
     struct LoadSource {
         QSharedPointer<ProgramSource> map;  // when set, lines are file spans
         QVector<int> offsets;

@@ -1,9 +1,11 @@
-"""The program Candle holds: its lines are changed just before the start. In both views.
+"""The program Candle holds: its file goes away during the job, or its lines are changed
+just before the start. In both views.
 
 Run: python3 tests/e2e/run_parallel.py test_program
 """
 
 import os
+import re
 import tempfile
 import time
 
@@ -33,6 +35,55 @@ class ProgramTest(ViewTest):
             boxes = candle.wait(candle.message_boxes, 90, "the job to finish")
             self.assertIn("Job done", boxes[0]["text"])
             candle.dismiss()
+
+
+class FileGone(ProgramTest):
+    """A USB stick that is pulled during the job."""
+
+    def run_without(self, shop, take_away):
+        path = self.program(1500)
+        lines = file_lines(path)
+        candle = self.candle(path, shop=shop, active=False, speed=100)
+        self.start(candle, shop)
+        candle.wait(lambda: len(candle.received()) > 200, what="the job to run")
+        take_away(path)
+        self.assertLess(len(candle.received()), 1000)
+        self.done(candle, shop)
+        self.assertEqual(candle.program_lines(), lines)
+
+    def test_cut_short_in_the_shop_view(self):
+        self.run_without(True, lambda path: os.truncate(path, 0))
+
+    def test_cut_short_in_the_classic_view(self):
+        self.run_without(False, lambda path: os.truncate(path, 0))
+
+    def test_deleted_in_the_shop_view(self):
+        self.run_without(True, os.remove)
+
+    def test_deleted_in_the_classic_view(self):
+        self.run_without(False, os.remove)
+
+
+class Lines(ProgramTest):
+    def test_as_in_the_file(self):
+        """Whatever its line ends, with a byte order mark and other letters."""
+        lines = ["G21 G90 (Fräser ⌀ 6)", "G1 X1 F3000", "G1 X2 (ü)", "G1 X3"]
+        # the simulator hears only ASCII, as Grbl does
+        sent = [line.encode("ascii", "ignore").decode() for line in lines]
+        for name, text in {
+                "CRLF": "\r\n".join(lines) + "\r\n", "no last newline": "\n".join(lines),
+                "byte order mark": "\ufeff" + "\r\n".join(lines),
+                "blank lines": "\n\n" + "\n \n".join(lines) + "\n\n"}.items():
+            for shop in True, False:
+                with self.subTest(name, shop=shop):
+                    candle = self.candle("small.nc", shop=shop, active=False)
+                    candle.tool("file_load", path=self.program(0, text.encode()))
+                    candle.wait(lambda: candle.shop_state()["lines"] == len(lines), what="the file")
+                    before = len(candle.received())
+                    self.start(candle, shop)
+                    self.done(candle, shop)
+                    self.assertEqual([line for line in candle.received()[before:]
+                                      if re.match("G1|G21 G90", line)], sent)
 
 
 class Edited(ProgramTest):
