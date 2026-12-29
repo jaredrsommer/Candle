@@ -165,7 +165,7 @@ opens without resetting anything, and only Z is zeroed again after the bit chang
 Colors, sizes and layout follow screen A. Dark slate background; X red, Y green, Z blue, matching the
 axis arrows; amber for finished toolpath and progress; green Start; red Stop only for stopping and
 faults. Typeface: B612 (open license), bundled with the app. Styles apply only inside the shop view.
-Minimum window 1024 x 768. Buttons used at the machine are at least 44 px high.
+Smallest window content 1024 x 690 (a 768-high screen less title bar and taskbar). Buttons used at the machine are at least 44 px high.
 
 ## How it fits the code
 

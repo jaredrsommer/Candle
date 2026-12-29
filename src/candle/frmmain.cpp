@@ -3453,6 +3453,16 @@ void frmMain::placeVisualizerButtons()
     ui->cmdFront->move(ui->cmdLeft->geometry().left() - ui->cmdFront->width() - 8, ui->cmdIsometric->geometry().bottom() + 8);
     ui->cmdFit->move(ui->glwVisualizer->width() - ui->cmdFit->width() - 8, ui->cmdLeft->geometry().bottom() + 8);
     ui->cmdPerspective->move(ui->cmdFit->geometry().left() - ui->cmdPerspective->width() - 8, ui->cmdLeft->geometry().bottom() + 8);
+
+    // In one row if a panel of the shop view leaves no room for three
+    if (isShopViewOpen() && ui->cmdFit->geometry().bottom() >= ui->glwVisualizer->height()) {
+        int right = ui->glwVisualizer->width();
+        foreach (QWidget *button, QList<QWidget*>() << ui->cmdFit << ui->cmdPerspective << ui->cmdLeft << ui->cmdFront
+                 << ui->cmdIsometric << ui->cmdTop) {
+            right -= button->width() + 8;
+            button->move(right, top);
+        }
+    }
 }
 
 void frmMain::preloadSettings()

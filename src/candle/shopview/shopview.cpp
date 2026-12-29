@@ -35,6 +35,7 @@ const QColor BACKGROUND(0x20, 0x27, 0x2d);
 
 const int WIDE = 1280;              // below this the left column is narrower
 const int HIGH = 800;               // and below this its rows are lower
+const int LOW = 768;                // and below this everything around the jog buttons
 const int CONSOLEWIDTH = 520;
 const int GAP = 8;
 
@@ -355,12 +356,13 @@ QWidget *ShopView::createSetup()
     plain(two, 8);
     two->addWidget(m_zeroXY);
     two->addWidget(m_goXY);
-    column->addSpacing(12);
+    for (QSpacerItem *&gap : m_gaps) gap = new QSpacerItem(0, 0);
+    column->addSpacerItem(m_gaps[0]);
     column->addLayout(two);
 
-    column->addSpacing(12);
+    column->addSpacerItem(m_gaps[1]);
     column->addLayout(createJogPad(), 1);
-    column->addSpacing(12);
+    column->addSpacerItem(m_gaps[2]);
 
     const QString stepTexts[] = { "0.01", "0.1", "1", "10", tr("Hold") };
     m_steps = new QButtonGroup(this);
@@ -465,7 +467,7 @@ QWidget *ShopView::createFooter()
     progress->addWidget(m_progress, 1);
     progress->addWidget(m_time);
 
-    const int height = 66;
+    const int height = 66;              // see placeColumns()
     m_open = button<QPushButton>("shopOpen", tr("Open file"), height, 150);
     m_main = button<MachineButton>("shopMain", QString(), height);
     m_unlock = button<MachineButton>("shopUnlock", tr("Unlock without homing"), height, 230);
@@ -485,8 +487,7 @@ QWidget *ShopView::createFooter()
     buttons->addWidget(m_stop);
 
     QVBoxLayout *column = new QVBoxLayout(footer);
-    column->setContentsMargins(20, 16, 20, 16);
-    column->setSpacing(12);
+    m_footer = column;
     column->addLayout(progress);
     column->addLayout(buttons);
     return footer;
@@ -688,14 +689,23 @@ void ShopView::onMainClicked()
 
 void ShopView::placeColumns()
 {
-    const bool wide = width() >= WIDE, high = height() >= HIGH;
+    const bool wide = width() >= WIDE, high = height() >= HIGH, low = height() < LOW;
 
     m_grid->setColumnMinimumWidth(0, wide ? 500 : 420);
     layout()->itemAt(1)->widget()->setFixedWidth(wide ? 500 : 420);
     for (int i = 0; i < 3; i++) {
-        m_axes[i]->setFixedHeight(high ? 78 : 64);
+        m_axes[i]->setFixedHeight(high ? 78 : low ? 54 : 64);
+        m_zero[i]->setFixedHeight(low ? 46 : 52);
         mark(m_work[i], "small", !wide || !high);
     }
+    foreach (QPushButton *button, QList<QPushButton*>() << m_zeroXY << m_goXY) button->setFixedHeight(low ? 44 : 48);
+    for (QSpacerItem *gap : m_gaps) gap->changeSize(0, low ? 8 : 12, QSizePolicy::Minimum, QSizePolicy::Fixed);
+    m_setup->layout()->invalidate();
+
+    foreach (QPushButton *button, QList<QPushButton*>() << m_open << m_main << m_unlock << m_raiseZ << m_stop)
+        button->setFixedHeight(low ? 58 : 66);
+    m_footer->setContentsMargins(20, low ? 10 : 16, 20, low ? 10 : 16);
+    m_footer->setSpacing(low ? 8 : 12);
 }
 
 // The panel is above the 3D view, and the console below the panel: that shows what the

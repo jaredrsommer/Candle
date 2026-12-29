@@ -45,6 +45,13 @@ class _Attributes(ctypes.Structure):
         ("override_redirect", ctypes.c_int), ("screen", ctypes.c_void_p)]
 
 
+class _SizeHints(ctypes.Structure):
+    _fields_ = [("flags", ctypes.c_long)] + [(name, ctypes.c_int) for name in (
+        "x", "y", "width", "height", "min_width", "min_height", "max_width", "max_height", "width_inc",
+        "height_inc", "min_aspect_x", "min_aspect_y", "max_aspect_x", "max_aspect_y", "base_width",
+        "base_height", "win_gravity")]
+
+
 class XInput:
     def __init__(self, candle):
         self.candle = candle
@@ -136,6 +143,13 @@ class XInput:
         window, _, _ = self._main_window()
         self.x.XMoveResizeWindow(self.display, ctypes.c_ulong(window), 0, 0, width, height)
         self._sync()
+
+    def smallest(self):
+        """The size the main window asks the window manager not to go below."""
+        hints, supplied = _SizeHints(), ctypes.c_long()
+        self.x.XGetWMNormalHints(self.display, ctypes.c_ulong(self._main_window()[0]),
+                                 ctypes.byref(hints), ctypes.byref(supplied))
+        return hints.min_width, hints.min_height
 
     def click(self, name):
         """A real click: goes to whatever is on top there."""

@@ -20,7 +20,8 @@
 
 namespace {
 
-const QSize SMALLEST(1024, 768);
+// What a screen of 768 lines leaves beside the title bar and the taskbar of Windows 10
+const QSize SMALLEST(1024, 690);
 
 // The mockup's colors for the 3D view
 const char *const VIEWBACKGROUND = "#151a1e";
